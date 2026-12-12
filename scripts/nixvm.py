@@ -726,6 +726,16 @@ def tofu_guest_config(extra):
         raise RuntimeError(f"Could not read guest configuration from OpenTofu: {result}") from error
 
 
+def tofu_dotfiles_path(extra):
+    expression = "jsonencode(abspath(pathexpand(var.dotfiles_path)))"
+    result = run(["tofu", f"-chdir={ROOT / 'infrastructure'}", "console", *extra],
+                 capture=True, input=expression + "\n").stdout.strip()
+    try:
+        return json.loads(json.loads(result))
+    except (json.JSONDecodeError, TypeError) as error:
+        raise RuntimeError(f"Could not read dotfiles path from OpenTofu: {result}") from error
+
+
 def ensure_vm_nat(extra=()):
     config = tofu_mitmproxy_config(extra)
     if not config.get("enabled", True):
@@ -1914,6 +1924,23 @@ def update_config(extra=()):
     print("Activated the host NixOS configuration in the guest.")
 
 
+def update_dotfiles(extra=()):
+    """Sync the host dotfiles directory into the existing guest."""
+    c = connection()
+    wait_for_guest_access(c)
+    settings = tofu_guest_config(extra)
+    c["guest_config"] = settings
+    source = Path(tofu_dotfiles_path(extra))
+    if not source.is_dir():
+        raise RuntimeError(f"Dotfiles directory does not exist: {source}")
+    destination = settings["dotfilesPath"]
+    remote(c, f"mkdir -p {shlex.quote(destination)}")
+    ssh = ssh_args(c)
+    run(["rsync", "-a", "--delete", "--protect-args", "-e", shlex.join(ssh[:-1]),
+         str(source) + "/", f"{ssh[-1]}:{destination}/"])
+    print(f"Synced host dotfiles ({source}) to {destination} in the guest.")
+
+
 def sync_guest_mitmproxy_ca(c):
     """Keep the managed proxy CA in the guest checkout for ordinary rebuilds."""
     certificate = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
@@ -2118,7 +2145,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["build-image", "remove-image", "define-network-filter", "refresh-network-filter", "cleanup-network-filter-refresh", "firewall-test", "check-host-nfs", "setup-host-nfs", "setup-host-firewall", "setup-host-mitmproxy", "cleanup-host-mitmproxy", "setup-hostname", "cleanup-hostname", "bootstrap", "preflight", "ssh", "spice", "forward", "ensure-vm-nat",
                         "usb-attach", "usb-detach", "rebuild", "rollback", "password", "reboot", "start", "stop",
-                        "reprovision", "import-public-keys", "gpu-check", "token-check", "update-config", "copy-host-cas", "ip"])
+                        "reprovision", "import-public-keys", "gpu-check", "token-check", "update-config", "update-dotfiles", "copy-host-cas", "ip"])
     parser.add_argument("--name", default=os.environ.get("NIXVM_PROFILE", "nixvm"),
                         help="VM name for remove-image (defaults to nixvm)")
     parser.add_argument("--policy-file", help="Saved JSON policy for refresh-network-filter")
@@ -2209,6 +2236,8 @@ def main():
         remote(c, "nixvm-gpu-check")
     elif args.command == "update-config":
         update_config(extra)
+    elif args.command == "update-dotfiles":
+        update_dotfiles(extra)
     elif args.command == "copy-host-cas":
         copy_host_cas(extra)
     elif args.command == "token-check":

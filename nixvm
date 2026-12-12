@@ -475,6 +475,7 @@ def main(arguments):
             tofu("apply", apply_args)
         finally:
             show_tofu_state()
+        internal("update-dotfiles", variables)
         internal("update-config", variables)
         firewall_tests(variables)
         internal("setup-hostname")

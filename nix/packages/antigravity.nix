@@ -1,6 +1,6 @@
 { pkgs }:
 let
-  version = "2.36.0";
+  version = "2.40.0";
   runtimeLibraries = with pkgs; [
     stdenv.cc.cc.lib
     curl
@@ -45,8 +45,8 @@ let
     inherit version;
     src = pkgs.fetchurl {
       name = "antigravity-${version}.tar.gz";
-      url = "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz";
-      hash = "sha256-b+QY8I52DAt/KXXfna7262y8R8ZRYSUTSeDOJVxgj7Y=";
+      url = "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-x64/Antigravity.tar.gz";
+      hash = "sha256-iCzApTnHA6fFaK99V5dctm5Jd98ZhDqQsAWIKf62hmo=";
     };
     sourceRoot = "Antigravity-x64";
     dontBuild = true;

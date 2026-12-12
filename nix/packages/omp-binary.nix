@@ -1,6 +1,6 @@
 { fetchurl }:
 fetchurl {
-  name = "omp-18.12.6-linux-x64";
-  url = "https://github.com/can1357/oh-my-pi/releases/download/v18.12.6/omp-linux-x64";
-  hash = "sha256-hdna86Bfx26M1CWuGQTrV2r40hzIX89GkHQmJuB8z6Q=";
+  name = "omp-19.4.5-linux-x64";
+  url = "https://github.com/can1357/oh-my-pi/releases/download/v19.4.5/omp-linux-x64";
+  hash = "sha256-LEPGwxs2NGK9AxJ/KamuaoVdnrtnhoDwdrNN/SU7t/A=";
 }

@@ -510,7 +510,7 @@ to select and enable that editor.
 ChatGPT uses a NixOS-compatible repackaging of OpenAI's signed Linux application because
 Nixpkgs `pkgs.chatgpt` targets macOS. Its optional anonymous launch metric is disabled. When
 `apps.coding_agents.omp` is enabled, Home Manager seeds the upstream Linux x86_64
-OMP binary at version 18.12.6 into `~/.local/bin/omp`, pinned by SHA-256 in
+OMP binary at version 19.4.5 into `~/.local/bin/omp`, pinned by SHA-256 in
 `nix/packages/omp-binary.nix`. OMP stays at that user-writable path so
 `omp update` can replace it; later Home Manager activations preserve the
 self-updated binary. Nix-ld supplies the ELF runtime needed by upstream updates.

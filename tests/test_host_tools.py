@@ -411,6 +411,37 @@ class HostTests(unittest.TestCase):
             self.assertEqual(events, ["dumpxml", "detach-device", "ssh"])
             self.assertFalse(saved.exists())
 
+    def test_update_dotfiles_syncs_host_directory_to_guest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dotfiles = Path(tmp) / "dotfiles"
+            dotfiles.mkdir()
+            conn = {"name": "nixvm", "username": "user"}
+            settings = {"dotfilesPath": "/home/user/.dotfiles"}
+            with patch.object(nixvm, "connection", return_value=conn), \
+                 patch.object(nixvm, "wait_for_guest_access") as wait_access, \
+                 patch.object(nixvm, "tofu_guest_config", return_value=settings), \
+                 patch.object(nixvm, "tofu_dotfiles_path", return_value=str(dotfiles)), \
+                 patch.object(nixvm, "remote") as remote, \
+                 patch.object(nixvm, "ssh_args", return_value=["ssh", "-i", "/id", "user@192.0.2.10"]), \
+                 patch.object(nixvm, "run") as run:
+                nixvm.update_dotfiles(["-var=name=nixvm"])
+            wait_access.assert_called_once_with(conn)
+            remote.assert_called_once_with(conn, "mkdir -p /home/user/.dotfiles")
+            run.assert_called_once_with([
+                "rsync", "-a", "--delete", "--protect-args", "-e", "ssh -i /id",
+                f"{dotfiles}/", "user@192.0.2.10:/home/user/.dotfiles/",
+            ])
+
+    def test_update_dotfiles_raises_when_source_directory_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing"
+            with patch.object(nixvm, "connection", return_value={"name": "nixvm"}), \
+                 patch.object(nixvm, "wait_for_guest_access"), \
+                 patch.object(nixvm, "tofu_guest_config", return_value={"dotfilesPath": "/home/user/.dotfiles"}), \
+                 patch.object(nixvm, "tofu_dotfiles_path", return_value=str(missing)):
+                with self.assertRaises(RuntimeError):
+                    nixvm.update_dotfiles()
+
 
 if __name__ == "__main__":
     unittest.main()

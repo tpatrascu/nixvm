@@ -474,6 +474,7 @@ class NixvmFirewallTest(unittest.TestCase):
             ("internal", "setup-host-firewall", []),
             ("internal", "setup-host-mitmproxy", []),
             ("tofu", "apply", ["-auto-approve"]),
+            ("internal", "update-dotfiles", []),
             ("internal", "update-config", []),
             "firewall-tests",
             ("internal", "setup-hostname"),
