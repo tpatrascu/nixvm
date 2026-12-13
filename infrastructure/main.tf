@@ -40,6 +40,7 @@ locals {
     defaultShell       = var.default_shell
     defaultBrowser     = var.default_browser
     additionalPackages = var.additional_packages
+    defaultCodingAgents = var.default_coding_agents
     ubuntuRelease      = var.ubuntu_release
     toolchains         = var.toolchains
     nfsMounts          = var.nfs_mounts

@@ -400,15 +400,26 @@ variable "apps" {
       chromium = optional(bool, false)
     }), {})
     coding_agents = optional(object({
-      omp         = optional(bool, false)
-      codex       = optional(bool, false)
-      chatgpt     = optional(bool, false)
-      claudeCode  = optional(bool, false)
-      opencode    = optional(bool, false)
-      antigravity = optional(bool, false)
+      omp         = optional(bool, true)
+      codex       = optional(bool, true)
+      chatgpt     = optional(bool, true)
+      claudeCode  = optional(bool, true)
+      opencode    = optional(bool, true)
+      antigravity = optional(bool, true)
     }), {})
   })
   default = {}
+}
+variable "default_coding_agents" {
+  description = "Coding agent applications to pin in the desktop panel, in order."
+  type        = list(string)
+  default     = ["chatgpt", "antigravity"]
+  validation {
+    condition = length(distinct(var.default_coding_agents)) == length(var.default_coding_agents) && alltrue([
+      for agent in var.default_coding_agents : contains(["omp", "codex", "chatgpt", "claudeCode", "opencode", "antigravity"], agent)
+    ])
+    error_message = "default_coding_agents must contain unique supported coding agent names."
+  }
 }
 variable "default_editor" {
   description = "Default EDITOR command. Selecting zed or vscode also enables that editor."

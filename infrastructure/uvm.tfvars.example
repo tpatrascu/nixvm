@@ -105,8 +105,8 @@ guest = {
 # }
 # streaming = { enabled = true, encoder = "nvenc", autologin = true }
 
-# Development toolchains and applications are disabled by default; opt into
-# only the ones this VM needs. Platform-unavailable applications are skipped.
+# Development toolchains and optional GUI applications are disabled by default.
+# Coding agents default to enabled; set individual entries to false to skip them.
 # toolchains = { python = true, node = true, llvm = true, rust = true, jdk = true, garmin = true }
 # Additional Ubuntu APT packages.
 # additional_packages = ["ripgrep", "fd-find", "python3-pip"]
@@ -116,6 +116,7 @@ guest = {
 #   browsers     = { firefox = true, chromium = false }
 #   coding_agents = { omp = true, codex = true, chatgpt = true, claudeCode = true, opencode = true, antigravity = true }
 # }
+# default_coding_agents = ["chatgpt", "antigravity"] # panel pin order
 # default_editor   = "nvim" # or "zed" / "vscode"; selected GUI editor is enabled and pinned
 # default_terminal = "kitty" # or "ghostty"; selecting it enables and pins it
 # default_shell    = "zsh" # or "bash"

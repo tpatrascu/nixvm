@@ -7,6 +7,7 @@ import configparser
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import shlex
@@ -15,6 +16,7 @@ import sys
 import io
 import tarfile
 import tempfile
+from urllib.parse import urlsplit
 import urllib.request
 import zipfile
 
@@ -22,12 +24,11 @@ import zipfile
 AGENT_LAUNCHERS = {
     "omp": ("ubuntu-vm-agent-omp.desktop", "Oh My Pi", "omp", True),
     "codex": ("ubuntu-vm-agent-codex.desktop", "Codex CLI", "codex", True),
-    "chatgpt": ("ubuntu-vm-chatgpt.desktop", "ChatGPT", "firefox --new-window https://chatgpt.com", False),
+    "chatgpt": ("ubuntu-vm-chatgpt.desktop", "ChatGPT", "chatgpt", False),
     "claudeCode": ("ubuntu-vm-agent-claude-code.desktop", "Claude Code", "claude", True),
     "opencode": ("ubuntu-vm-agent-opencode.desktop", "OpenCode", "opencode", True),
     "antigravity": ("antigravity.desktop", "Antigravity", "antigravity %F", False),
 }
-PANEL_AGENT_ORDER = ("chatgpt", "antigravity", "claudeCode")
 GNOME_EXTENSION_RELEASES = {
     "dash-to-panel@jderose9.github.com": (74, 75054),
     "system-monitor-panel@naimur": (9, 78624),
@@ -48,6 +49,49 @@ def write(path, content, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
     path.chmod(mode)
+
+
+def proxy_environment_variables(proxy_url):
+    if not proxy_url:
+        return {}
+    return {
+        "http_proxy": proxy_url,
+        "https_proxy": proxy_url,
+        "all_proxy": proxy_url,
+        "HTTP_PROXY": proxy_url,
+        "HTTPS_PROXY": proxy_url,
+        "ALL_PROXY": proxy_url,
+        "no_proxy": "localhost,127.0.0.1,::1",
+        "NO_PROXY": "localhost,127.0.0.1,::1",
+    }
+
+
+def update_environment_file(path, updates):
+    """Set or remove managed KEY=VALUE entries while preserving other entries."""
+    path = Path(path)
+    managed = set(updates) | {"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY",
+                              "HTTPS_PROXY", "ALL_PROXY", "no_proxy", "NO_PROXY"}
+    lines = path.read_text().splitlines() if path.exists() else []
+    lines = [line for line in lines if line.partition("=")[0] not in managed]
+    lines.extend(f"{key}={value}" for key, value in updates.items())
+    write(path, "\n".join(lines).rstrip() + "\n")
+
+
+def update_user_manager_proxy(username, uid, variables):
+    """Refresh the running systemd user manager's proxy environment if logged in."""
+    runtime = Path(f"/run/user/{uid}")
+    if not (runtime / "bus").exists():
+        return
+    command = ["runuser", "-u", username, "--", "env",
+               f"XDG_RUNTIME_DIR={runtime}",
+               f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime / 'bus'}",
+               "systemctl", "--user"]
+    names = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+             "ALL_PROXY", "no_proxy", "NO_PROXY")
+    if variables:
+        run([*command, "set-environment", *(f"{key}={value}" for key, value in variables.items())], check=False)
+    else:
+        run([*command, "unset-environment", *names], check=False)
 
 
 def apt_install(packages):
@@ -117,12 +161,16 @@ def configure(settings):
     proxy = settings.get("mitmproxy", {})
     proxy_enabled = bool(proxy.get("enabled"))
     proxy_url = proxy.get("proxyUrl", "")
+    proxy_variables = proxy_environment_variables(proxy_url if proxy_enabled else "")
     if proxy_enabled:
         write("/etc/apt/apt.conf.d/90ubuntu-vm-proxy", f'Acquire::http::Proxy "{proxy_url}";\nAcquire::https::Proxy "{proxy_url}";\n')
-        os.environ.update({name: proxy_url for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")})
-        os.environ.update({"no_proxy": "localhost,127.0.0.1,::1", "NO_PROXY": "localhost,127.0.0.1,::1"})
+        update_environment_file("/etc/environment.d/90-ubuntu-vm-proxy.conf", proxy_variables)
     else:
         Path("/etc/apt/apt.conf.d/90ubuntu-vm-proxy").unlink(missing_ok=True)
+        Path("/etc/environment.d/90-ubuntu-vm-proxy.conf").unlink(missing_ok=True)
+    update_environment_file("/etc/environment", proxy_variables)
+    os.environ.update(proxy_variables)
+    update_user_manager_proxy(username, settings["uid"], proxy_variables)
     custom_ca = Path("/tmp/ubuntu-vm-cas")
     target_ca = Path("/usr/local/share/ca-certificates/ubuntu-vm")
     shutil.rmtree(target_ca, ignore_errors=True)
@@ -229,9 +277,7 @@ eval "$(direnv hook zsh)"
         "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH": "/etc/ssl/certs/ca-certificates.crt",
     }
     if proxy_enabled:
-        url = proxy["proxyUrl"]
-        environment.update({k: url for k in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")})
-        environment.update({"no_proxy": "localhost,127.0.0.1,::1", "NO_PROXY": "localhost,127.0.0.1,::1"})
+        environment.update(proxy_variables)
     lines = "".join(f"{key}={shlex.quote(str(value))}\n" for key, value in environment.items())
     profile_lines = "".join(f"export {key}={shlex.quote(str(value))}\n" for key, value in environment.items())
     write("/etc/profile.d/ubuntu-vm.sh", profile_lines)
@@ -409,9 +455,18 @@ def configure_gnome_defaults(settings, username, home):
     editor = {"zed": "dev.zed.Zed.desktop", "vscode": "code.desktop"}.get(settings.get("defaultEditor"))
     favorites = [browser, terminal] + ([editor] if editor else []) + ["org.gnome.Nautilus.desktop"]
     configured_agents = settings.get("apps", {}).get("coding_agents", {})
-    agent_favorites = [AGENT_LAUNCHERS[key][0] for key in PANEL_AGENT_ORDER if configured_agents.get(key)]
+    panel_agents = settings.get("defaultCodingAgents", ["chatgpt", "antigravity"])
+    agent_favorites = [AGENT_LAUNCHERS[key][0] for key in panel_agents
+                       if key in AGENT_LAUNCHERS and configured_agents.get(key)]
     favorites += agent_favorites
+    proxy = settings.get("mitmproxy", {})
+    proxy_enabled = bool(proxy.get("enabled"))
     keys = {
+        "org/gnome/system/proxy": {
+            "mode": "'manual'" if proxy_enabled else "'none'",
+            "use-same-proxy": "true",
+            "ignore-hosts": "['localhost', '127.0.0.0/8', '::1']",
+        },
         "org/gnome/desktop/interface": {
             "color-scheme": "'prefer-dark'", "enable-animations": "true", "text-scaling-factor": "1.22",
             "gtk-enable-primary-paste": "false", "gtk-theme": "'Adwaita-dark'", "icon-theme": "'Adwaita'",
@@ -459,8 +514,21 @@ def configure_gnome_defaults(settings, username, home):
         },
         "org/gnome/mutter": {"edge-tiling": "false"},
     }
+    if proxy_enabled:
+        proxy_endpoint = urlsplit(proxy["proxyUrl"])
+        if proxy_endpoint.scheme not in ("http", "https") or not proxy_endpoint.hostname:
+            raise RuntimeError("The configured desktop proxy URL is invalid")
+        proxy_host = repr(proxy_endpoint.hostname)
+        proxy_port = str(proxy_endpoint.port or (443 if proxy_endpoint.scheme == "https" else 80))
+        keys["org/gnome/system/proxy/http"] = {
+            "enabled": "true", "host": proxy_host, "port": proxy_port,
+        }
+        keys["org/gnome/system/proxy/https"] = {
+            "host": proxy_host, "port": proxy_port,
+        }
     profile = "user-db:user\nsystem-db:local\n"
     write("/etc/dconf/profile/user", profile)
+    Path("/etc/dconf/db/local.d/00-ubuntu-vm-proxy").unlink(missing_ok=True)
     lines = []
     for section, values in keys.items():
         lines.append(f"[{section}]")
@@ -650,16 +718,15 @@ def install_selected_apps(settings, home):
             run(["runuser", "-u", settings["username"], "--", "bash", "-lc", "curl -f https://zed.dev/install.sh | sh"])
     icon_dir = home / ".local/share/icons/ubuntu-vm"
     if agents.get("chatgpt"):
-        download_agent_icon(
-            "https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/favicon-180x180.9e0103ce69.png",
-            icon_dir / "chatgpt.png", b"\x89PNG\r\n\x1a\n",
-        )
+        install_chatgpt()
     if agents.get("claudeCode"):
         write(icon_dir / "claude-code.svg", settings["agentIcons"]["claudeCode"])
     if agents.get("antigravity"):
         install_antigravity(settings["username"], home)
 
     enabled_agents = set(enabled_agent_keys(settings))
+    if "chatgpt" not in enabled_agents:
+        (home / ".local/bin/ubuntu-vm-chatgpt").unlink(missing_ok=True)
     for agent, (desktop_id, _name, _command, _terminal) in AGENT_LAUNCHERS.items():
         if agent not in enabled_agents:
             (home / ".local/share/applications" / desktop_id).unlink(missing_ok=True)
@@ -668,12 +735,10 @@ def install_selected_apps(settings, home):
         desktop_id, name, command, terminal = AGENT_LAUNCHERS[agent]
         if agent == "antigravity":
             continue  # install_antigravity creates its app entry and icon.
-        if agent == "chatgpt":
-            browser = "chromium" if settings.get("defaultBrowser") == "chromium" else "firefox"
-            command = f"{browser} --new-window https://chatgpt.com"
-            icon = icon_dir / "chatgpt.png"
-        elif agent == "claudeCode":
+        if agent == "claudeCode":
             icon = icon_dir / "claude-code.svg"
+        elif agent == "chatgpt":
+            icon = "chatgpt"
         else:
             icon = None
         entry = (f"[Desktop Entry]\nName={name}\nExec={command}\n"
@@ -685,16 +750,55 @@ def install_selected_apps(settings, home):
         write(home / ".config/kitty/kitty.conf", "font_family 0xProto Nerd Font\nfont_size 12.0\nconfirm_os_window_close 0\nenable_audio_bell no\n")
 
 
-def download_agent_icon(url, destination, signature):
-    destination = Path(destination)
-    if destination.is_file() and destination.read_bytes().startswith(signature):
+def install_chatgpt():
+    """Install OpenAI's native Linux app, which includes ChatGPT and Codex."""
+    installed = subprocess.run(
+        ["dpkg-query", "-W", "-f=${Status}", "chatgpt"],
+        text=True, capture_output=True, check=False,
+    )
+    if installed.returncode == 0 and installed.stdout.strip() == "install ok installed":
         return
-    with urllib.request.urlopen(url, timeout=60) as response:
-        data = response.read()
-    if not data.startswith(signature):
-        raise RuntimeError(f"Downloaded icon from {url} is not a supported image")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(data)
+    architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    if not architecture:
+        raise RuntimeError(f"ChatGPT desktop is unavailable for {platform.machine()}")
+    # OpenAI's CDN rejects urllib's default Python-urllib user agent (403).
+    # A generic browser user agent is accepted by both the package and APT index endpoints.
+    headers = {"User-Agent": "Mozilla/5.0"}
+    url = f"https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_{architecture}.deb"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as response:
+            package = response.read()
+    except urllib.error.HTTPError as error:
+        if error.code != 403:
+            raise
+        # Some egress proxies reject the convenience "latest" object path.
+        # Resolve the current version from OpenAI's APT index and fetch its
+        # immutable pool path instead.
+        index_url = ("https://persistent.oaistatic.com/codex-app-prod/linux/deb/dists/"
+                     f"stable/main/binary-{architecture}/Packages")
+        with urllib.request.urlopen(urllib.request.Request(index_url, headers=headers), timeout=60) as response:
+            index = response.read().decode("utf-8")
+        record = next((dict(line.split(": ", 1) for line in stanza.splitlines()
+                            if ": " in line)
+                       for stanza in index.strip().split("\n\n")
+                       if f"Package: chatgpt\n" in stanza and
+                       f"Architecture: {architecture}\n" in stanza), None)
+        if not record or not record.get("Filename", "").startswith("pool/main/c/chatgpt/"):
+            raise RuntimeError("OpenAI's APT index did not contain a valid ChatGPT package") from error
+        digest = record.get("SHA256", "")
+        if len(digest) != 64 or any(char not in "0123456789abcdefABCDEF" for char in digest):
+            raise RuntimeError("OpenAI's APT index did not contain a valid ChatGPT package checksum") from error
+        package_url = "https://persistent.oaistatic.com/codex-app-prod/linux/deb/" + record["Filename"]
+        with urllib.request.urlopen(urllib.request.Request(package_url, headers=headers), timeout=120) as response:
+            package = response.read()
+        if hashlib.sha256(package).hexdigest().lower() != digest.lower():
+            raise RuntimeError("ChatGPT desktop package failed its APT index SHA256 check")
+    if not package.startswith(b"!<arch>\n"):
+        raise RuntimeError("Downloaded ChatGPT desktop package is not a valid Debian archive")
+    with tempfile.NamedTemporaryFile(suffix=".deb") as package_file:
+        package_file.write(package)
+        package_file.flush()
+        apt_install([package_file.name])
 
 
 def install_downloaded_binary(url, destination, expected_base64):
@@ -711,31 +815,49 @@ def install_downloaded_binary(url, destination, expected_base64):
 
 def install_antigravity(username, home):
     url = "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-x64/Antigravity.tar.gz"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        data = response.read()
-    if hashlib.sha256(data).hexdigest() != base64.b64decode("iCzApTnHA6fFaK99V5dctm5Jd98ZhDqQsAWIKf62hmo=").hex():
-        raise RuntimeError("Google Antigravity archive failed its SHA256 check")
     apt_install(["libgtk-3-0", "libnss3", "libasound2t64", "libgbm1", "libxkbcommon0", "libsecret-1-0", "libcups2t64", "libatk-bridge2.0-0", "libx11-6", "libxcomposite1", "libxdamage1", "libxrandr2", "libxfixes3", "libxcb1", "libxext6", "libcairo2", "libpango-1.0-0", "libfontconfig1", "libkrb5-3", "libunwind8", "libuuid1", "liblttng-ust1"])
     destination = home / ".local/share/antigravity"
     destination.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-        root = destination.resolve()
-        for member in archive.getmembers():
-            target = (destination / member.name).resolve()
-            if root not in target.parents and target != root:
-                raise RuntimeError("Unsafe path in Antigravity archive")
-        archive.extractall(destination)
-    binary = destination / "Antigravity-x64/antigravity"
-    if binary.exists():
-        binary.rename(destination / "antigravity")
-    sandbox = destination / "Antigravity-x64/chrome-sandbox"
+    binary_candidates = [destination / "Antigravity-x64/Antigravity",
+                         destination / "Antigravity-x64/antigravity",
+                         destination / "Antigravity", destination / "antigravity"]
+    binary = next((candidate for candidate in binary_candidates
+                   if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
+    if binary is None:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != base64.b64decode("iCzApTnHA6fFaK99V5dctm5Jd98ZhDqQsAWIKf62hmo=").hex():
+            raise RuntimeError("Google Antigravity archive failed its SHA256 check")
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            root = destination.resolve()
+            for member in archive.getmembers():
+                target = (destination / member.name).resolve()
+                if root not in target.parents and target != root:
+                    raise RuntimeError("Unsafe path in Antigravity archive")
+            archive.extractall(destination)
+        binary = next((candidate for candidate in binary_candidates
+                       if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
+    if binary is None:
+        binary = next((candidate for name in ("Antigravity", "antigravity")
+                       for candidate in destination.rglob(name) if candidate.is_file()), None)
+    if binary is None:
+        raise RuntimeError("Google Antigravity archive does not contain its documented Antigravity executable")
+    sandbox = next((candidate for candidate in destination.rglob("chrome-sandbox") if candidate.is_file()),
+                   destination / "Antigravity-x64/chrome-sandbox")
     if sandbox.is_file():
         run(["install", "-o", "root", "-g", "root", "-m", "4755", sandbox, "/usr/local/bin/antigravity-chrome-sandbox"])
-    write(home / ".local/bin/antigravity", "#!/bin/sh\nexport CHROME_DEVEL_SANDBOX=/usr/local/bin/antigravity-chrome-sandbox\nexec \"$HOME/.local/share/antigravity/antigravity\" \"$@\"\n", 0o755)
+    stale_binary = destination / "antigravity"
+    if stale_binary != binary:
+        stale_binary.unlink(missing_ok=True)
+    write(home / ".local/bin/antigravity",
+          f"#!/bin/sh\nexport CHROME_DEVEL_SANDBOX=/usr/local/bin/antigravity-chrome-sandbox\nexec {shlex.quote(str(binary))} \"$@\"\n", 0o755)
     run(["chown", "-R", f"{username}:{username}", destination, home / ".local/bin/antigravity"])
+    if sandbox.is_file():
+        run(["chown", "root:root", sandbox])
+        run(["chmod", "4755", sandbox])
     icon = destination / "Antigravity-x64/resources/app.asar.unpacked/icon.ico"
     write(home / ".local/share/applications/antigravity.desktop",
-          f"[Desktop Entry]\nName=Antigravity\nExec=antigravity %F\nIcon={icon}\nStartupWMClass=antigravity\nType=Application\nCategories=Development;IDE;\n")
+          f"[Desktop Entry]\nName=Antigravity\nExec={home / '.local/bin/antigravity'} %F\nIcon={icon}\nStartupWMClass=antigravity\nType=Application\nCategories=Development;IDE;\n")
 
 
 def install_gpu_check(encoder):
