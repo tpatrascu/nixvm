@@ -1,4 +1,4 @@
-"""Policy-generation tests for the nixvm-firewall-test suite."""
+"""Policy-generation tests for the ubuntu-vm-firewall-test suite."""
 
 import importlib.util
 import ipaddress
@@ -18,19 +18,19 @@ import xml.etree.ElementTree as ET
 
 
 spec = importlib.util.spec_from_file_location(
-    "nixvm", Path(__file__).parents[1] / "scripts/nixvm.py"
+    "ubuntu_vm", Path(__file__).parents[1] / "scripts/ubuntu_vm.py"
 )
-nixvm = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(nixvm)
+ubuntu_vm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ubuntu_vm)
 
 wrapper_spec = importlib.util.spec_from_loader(
-    "nixvm_wrapper", SourceFileLoader("nixvm_wrapper", str(Path(__file__).parents[1] / "nixvm"))
+    "ubuntu_vm_wrapper", SourceFileLoader("ubuntu_vm_wrapper", str(Path(__file__).parents[1] / "uvm"))
 )
-nixvm_wrapper = importlib.util.module_from_spec(wrapper_spec)
-wrapper_spec.loader.exec_module(nixvm_wrapper)
+ubuntu_vm_wrapper = importlib.util.module_from_spec(wrapper_spec)
+wrapper_spec.loader.exec_module(ubuntu_vm_wrapper)
 
 
-class NixvmFirewallTest(unittest.TestCase):
+class UbuntuVMFirewallTest(unittest.TestCase):
     """Exercise the filter policy used by the VM's libvirt interface."""
 
     def setUp(self):
@@ -52,7 +52,7 @@ class NixvmFirewallTest(unittest.TestCase):
                 ],
             },
         }
-        self.filter = nixvm.build_network_filter("nixvm-access", self.access)
+        self.filter = ubuntu_vm.build_network_filter("ubuntu-vm-access", self.access)
 
     def rules(self, *, action=None, priority=None, element=None):
         rules = list(self.filter.findall("rule"))
@@ -102,7 +102,7 @@ class NixvmFirewallTest(unittest.TestCase):
             "ip": "192.168.124.1", "tcp_ports": [53], "udp_ports": [53],
             "all_ports": False, "managed_allow": True,
         })
-        policy = nixvm.build_network_filter("nixvm-access", access)
+        policy = ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
         dns_accepts = [
             rule for rule in policy.findall("rule")
             if rule.get("action") == "accept" and rule.get("priority") == "100"
@@ -114,7 +114,7 @@ class NixvmFirewallTest(unittest.TestCase):
     def test_empty_global_port_block_keeps_http_egress_unblocked(self):
         access = json.loads(json.dumps(self.access))
         access["internal"]["blocked_ports"] = []
-        policy = nixvm.build_network_filter("nixvm-access", access)
+        policy = ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
         global_port_drops = [
             rule for rule in policy.findall("rule")
             if rule.get("action") == "drop" and rule.get("priority") == "90"
@@ -229,7 +229,7 @@ class NixvmFirewallTest(unittest.TestCase):
     def test_public_host_addresses_are_dropped_before_host_access_rules(self):
         access = json.loads(json.dumps(self.access))
         access["host"]["blocked_ips"] = ["2a02:2f04::1234"]
-        policy = nixvm.build_network_filter("nixvm-access", access)
+        policy = ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
         rules = policy.findall("rule")
         host_drop = next(rule for rule in rules
                          if rule.get("action") == "drop" and rule.get("priority") == "80"
@@ -246,7 +246,7 @@ class NixvmFirewallTest(unittest.TestCase):
         access["internal"]["host_global_ipv6_networks"] = [
             "2a02:2f04:9406:d900::/64"
         ]
-        policy = nixvm.build_network_filter("nixvm-access", access)
+        policy = ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
         prefix_drop = next(
             rule for rule in policy.findall("rule")
             if rule.get("action") == "drop" and rule.get("priority") == "900"
@@ -268,15 +268,15 @@ class NixvmFirewallTest(unittest.TestCase):
             return original_read_text(path, encoding=encoding)
 
         with patch.object(Path, "read_text", fake_read_text):
-            networks = nixvm.host_global_ipv6_networks()
+            networks = ubuntu_vm.host_global_ipv6_networks()
         self.assertEqual(networks, {ipaddress.ip_network("2a02:2f04:9406:d900::/64")})
 
     def test_filter_refresh_timer_rechecks_host_addresses_regularly(self):
-        service, timer = nixvm.network_filter_refresh_units("nixvm", "/tmp/network-filter-policy.json")
+        service, timer = ubuntu_vm.network_filter_refresh_units("ubuntu-vm", "/tmp/network-filter-policy.json")
         self.assertIn("refresh-network-filter", service)
         self.assertIn("OnBootSec=15s", timer)
         self.assertIn("OnUnitActiveSec=30s", timer)
-        self.assertIn("Unit=nixvm-nwfilter-refresh.service", timer)
+        self.assertIn("Unit=ubuntu-vm-nwfilter-refresh.service", timer)
 
     def test_host_addresses_are_blocked_except_explicit_host_access_ips(self):
         access = json.loads(json.dumps(self.access))
@@ -285,12 +285,12 @@ class NixvmFirewallTest(unittest.TestCase):
             "ip": "192.0.2.21", "tcp_ports": [49231], "udp_ports": [],
             "all_ports": False, "managed_allow": True,
         })
-        with patch.object(nixvm, "host_interface_addresses",
+        with patch.object(ubuntu_vm, "host_interface_addresses",
                           return_value={"192.168.124.1", "192.0.2.20", "192.0.2.21",
                                         "2001:db8::20"}), patch.object(
-                          nixvm, "host_global_ipv6_networks",
+                          ubuntu_vm, "host_global_ipv6_networks",
                           return_value={ipaddress.ip_network("2a02:2f04::/64")}):
-            nixvm.add_host_address_blocks(access)
+            ubuntu_vm.add_host_address_blocks(access)
         self.assertEqual(access["host"]["blocked_ips"], ["2001:db8::20"])
         self.assertEqual(access["internal"]["host_global_ipv6_networks"],
                          ["2a02:2f04::/64"])
@@ -314,18 +314,18 @@ class NixvmFirewallTest(unittest.TestCase):
             return original_read_text(path, encoding=encoding)
 
         with patch.object(Path, "read_text", fake_read_text):
-            addresses = nixvm.host_interface_addresses()
+            addresses = ubuntu_vm.host_interface_addresses()
         self.assertEqual(addresses, {"192.0.2.15", "2a02:2f04:9406:d900:605d:31a7:d692:f87"})
 
-    def test_nixvm_firewall_test_gateway_is_covered_by_an_internal_deny_rule(self):
-        config = json.loads(os.environ.get("NIXVM_FIREWALL_TEST_CONFIG", "{}"))
+    def test_ubuntu_vm_firewall_test_gateway_is_covered_by_an_internal_deny_rule(self):
+        config = json.loads(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG", "{}"))
         network = config.get("network", {
-            "name": "nixvm-firewall-test-subnet", "uri": "qemu:///system",
+            "name": "ubuntu-vm-firewall-test-subnet", "uri": "qemu:///system",
             "cidr": "192.168.123.0/24", "gateway": "192.168.123.1", "prefix": 24,
         })
         gateway = ipaddress.ip_address(network["gateway"])
         access = config.get("filter_access", self.access)
-        vm_name = config.get("vm_name", "nixvm")
+        vm_name = config.get("vm_name", "ubuntu-vm")
         self.assertEqual(network["name"], f"{vm_name}-firewall-test-subnet")
         gateway_allows = [rule for rule in access["internal"]["allow"]
                           if ipaddress.ip_address(rule["ip"]) == gateway]
@@ -340,7 +340,7 @@ class NixvmFirewallTest(unittest.TestCase):
             self.assertEqual(gateway_allows, [])
         denied = [
             ipaddress.ip_network(f"{rule[0].get('dstipaddr')}/{rule[0].get('dstipmask')}", strict=False)
-            for rule in nixvm.build_network_filter("nixvm-test-access", access).findall("rule")
+            for rule in ubuntu_vm.build_network_filter("ubuntu-vm-test-access", access).findall("rule")
             if rule.get("action") == "drop" and rule.get("priority") == "900"
             and rule[0].tag == "all" and rule[0].get("dstipmask") is not None
         ]
@@ -358,7 +358,7 @@ class NixvmFirewallTest(unittest.TestCase):
                            "udp_ports": [], "all_ports": False}],
             },
         }
-        rules = nixvm.build_network_filter("nixvm-test-access", access).findall("rule")
+        rules = ubuntu_vm.build_network_filter("ubuntu-vm-test-access", access).findall("rule")
         allowed = [rule[0] for rule in rules
                    if rule.get("action") == "accept" and rule[0].tag in {"tcp", "udp"}
                    and rule[0].get("dstipaddr") == gateway]
@@ -375,7 +375,7 @@ class NixvmFirewallTest(unittest.TestCase):
             "network": {"cidr": "10.254.184.0/24", "gateway": "10.254.184.1",
                         "allow_test_port": 49231},
         }
-        commands = nixvm.ufw_probe_allow_commands(["sudo"], config, "nixvm-nixvm2-firewall-test")
+        commands = ubuntu_vm.ufw_probe_allow_commands(["sudo"], config, "ubuntu-vm-ubuntu-vm2-firewall-test")
         self.assertEqual(len(commands), 2)
         for command, protocol in zip(commands, ("tcp", "udp")):
             self.assertEqual(command[command.index("from") + 1], "192.168.184.0/24")
@@ -385,20 +385,20 @@ class NixvmFirewallTest(unittest.TestCase):
 
     def test_live_firewall_test_refreshes_filter_before_comparing_it(self):
         config = {
-            "filter_name": "nixvm-access",
+            "filter_name": "ubuntu-vm-access",
             "filter_access": {"host": {}, "internal": {}},
             "connection": {"uri": "qemu:///system"},
             "network": {"uri": "qemu:///system"},
         }
-        with patch.object(nixvm, "tofu_firewall_test_config", return_value=config), \
-             patch.object(nixvm, "define_network_filter_config") as define_filter, \
-             patch.object(nixvm, "wait_ssh"), \
-             patch.object(nixvm, "tofu_host_firewall_config",
-                          return_value={"method": "disabled", "name": "nixvm"}), \
-             patch.object(nixvm, "run"):
-            nixvm.run_firewall_tests([])
+        with patch.object(ubuntu_vm, "tofu_firewall_test_config", return_value=config), \
+             patch.object(ubuntu_vm, "define_network_filter_config") as define_filter, \
+             patch.object(ubuntu_vm, "wait_ssh"), \
+             patch.object(ubuntu_vm, "tofu_host_firewall_config",
+                          return_value={"method": "disabled", "name": "ubuntu-vm"}), \
+             patch.object(ubuntu_vm, "run"):
+            ubuntu_vm.run_firewall_tests([])
         define_filter.assert_called_once_with(
-            "nixvm-access", config["filter_access"], "qemu:///system"
+            "ubuntu-vm-access", config["filter_access"], "qemu:///system"
         )
 
     def test_internal_allow_ip_must_be_in_a_denied_cidr(self):
@@ -411,7 +411,7 @@ class NixvmFirewallTest(unittest.TestCase):
             },
         }
         with self.assertRaisesRegex(ValueError, "outside internal_network_deny"):
-            nixvm.build_network_filter("nixvm-access", access)
+            ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
 
     def test_managed_external_nfs_allow_can_be_outside_denied_cidrs(self):
         access = {
@@ -424,7 +424,7 @@ class NixvmFirewallTest(unittest.TestCase):
                 }],
             },
         }
-        policy = nixvm.build_network_filter("nixvm-access", access)
+        policy = ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
         self.assertTrue(any(
             rule.get("action") == "accept" and rule.get("priority") == "100"
             and rule[0].get("dstipaddr") == "198.51.100.25"
@@ -442,30 +442,30 @@ class NixvmFirewallTest(unittest.TestCase):
             },
         }
         with self.assertRaisesRegex(ValueError, "only in host_access"):
-            nixvm.build_network_filter("nixvm-access", access)
+            ubuntu_vm.build_network_filter("ubuntu-vm-access", access)
 
     def test_filter_xml_round_trips(self):
         serialized = ET.tostring(self.filter)
         parsed = ET.fromstring(serialized)
-        self.assertEqual(parsed.get("name"), "nixvm-access")
+        self.assertEqual(parsed.get("name"), "ubuntu-vm-access")
         self.assertEqual(len(parsed.findall("rule")), len(self.filter.findall("rule")))
 
     def test_up_runs_live_firewall_tests_after_apply(self):
         events = []
-        with patch.object(nixvm_wrapper, "split_arguments", return_value=([], [])), \
-             patch.object(nixvm_wrapper, "up_ssh_variables", return_value=[]), \
-             patch.object(nixvm_wrapper, "ensure_workspace"), \
-             patch.object(nixvm_wrapper, "show_tofu_state"), \
-             patch.object(nixvm_wrapper, "firewall_tests",
+        with patch.object(ubuntu_vm_wrapper, "split_arguments", return_value=([], [])), \
+             patch.object(ubuntu_vm_wrapper, "up_ssh_variables", return_value=[]), \
+             patch.object(ubuntu_vm_wrapper, "ensure_workspace"), \
+             patch.object(ubuntu_vm_wrapper, "show_tofu_state"), \
+             patch.object(ubuntu_vm_wrapper, "firewall_tests",
                           side_effect=lambda *_: events.append("firewall-tests")), \
-             patch.object(nixvm_wrapper, "internal",
+             patch.object(ubuntu_vm_wrapper, "internal",
                           side_effect=lambda *args: events.append(("internal", *args))), \
-             patch.object(nixvm_wrapper, "tofu",
+             patch.object(ubuntu_vm_wrapper, "tofu",
                           side_effect=lambda *args: events.append(("tofu", *args))), \
-             patch.object(nixvm_wrapper, "current_vm_name", return_value="nixvm"), \
-             patch.object(nixvm_wrapper, "install_spice_shortcut",
+             patch.object(ubuntu_vm_wrapper, "current_vm_name", return_value="ubuntu-vm"), \
+             patch.object(ubuntu_vm_wrapper, "install_spice_shortcut",
                           side_effect=lambda _name: events.append("install-spice-shortcut")):
-            nixvm_wrapper.main(["up"])
+            ubuntu_vm_wrapper.main(["up"])
         self.assertEqual(events, [
             ("internal", "setup-host-nfs", []),
             ("internal", "check-host-nfs", []),
@@ -488,25 +488,25 @@ class NixvmFirewallTest(unittest.TestCase):
             desktop = home / "Desktop"
             desktop.mkdir(parents=True)
             data_home = root / "data"
-            with patch.object(nixvm_wrapper.Path, "home", return_value=home), \
+            with patch.object(ubuntu_vm_wrapper.Path, "home", return_value=home), \
                  patch.dict(os.environ, {"XDG_DATA_HOME": str(data_home)}), \
-                 patch.object(nixvm_wrapper.shutil, "which", side_effect={
+                 patch.object(ubuntu_vm_wrapper.shutil, "which", side_effect={
                      "virt-viewer": "/usr/bin/virt-viewer",
                      "update-desktop-database": "/usr/bin/update-desktop-database",
                      "xdg-user-dir": "/usr/bin/xdg-user-dir",
                      "gio": "/usr/bin/gio",
                  }.get), \
-                 patch.object(nixvm_wrapper.subprocess, "run") as run:
-                nixvm_wrapper.install_spice_shortcut("nixvm")
+                 patch.object(ubuntu_vm_wrapper.subprocess, "run") as run:
+                ubuntu_vm_wrapper.install_spice_shortcut("ubuntu-vm")
 
-            launcher = data_home / "applications/nixvm-spice-nixvm.desktop"
-            shortcut = desktop / "nixvm-spice-nixvm.desktop"
+            launcher = data_home / "applications/ubuntu-vm-spice-ubuntu_vm.desktop"
+            shortcut = desktop / "ubuntu-vm-spice-ubuntu_vm.desktop"
             self.assertEqual(launcher.read_text(encoding="utf-8"), shortcut.read_text(encoding="utf-8"))
-            self.assertIn('Exec=env GDK_BACKEND=x11 GDK_SCALE=1 "/usr/bin/virt-viewer" --auto-resize=always -c qemu:///system --domain-name "nixvm"',
+            self.assertIn('Exec=env GDK_BACKEND=x11 GDK_SCALE=1 "/usr/bin/virt-viewer" --auto-resize=always -c qemu:///system --domain-name "ubuntu-vm"',
                           launcher.read_text())
             self.assertIn("TryExec=/usr/bin/virt-viewer\n", launcher.read_text())
-            self.assertIn("Name=NixVM SPICE (nixvm)\n", launcher.read_text())
-            self.assertIn("Keywords=nixvm-spice;nixvm;spice;virt-viewer;console;", launcher.read_text())
+            self.assertIn("Name=UbuntuVM SPICE (ubuntu-vm)\n", launcher.read_text())
+            self.assertIn("Keywords=ubuntu-vm-spice;ubuntu-vm;spice;virt-viewer;console;", launcher.read_text())
             self.assertEqual(launcher.stat().st_mode & 0o777, 0o644)
             self.assertEqual(shortcut.stat().st_mode & 0o777, 0o755)
             validator = shutil.which("desktop-file-validate")
@@ -517,11 +517,11 @@ class NixvmFirewallTest(unittest.TestCase):
                 "/usr/bin/gio", "set", str(shortcut), "metadata::trusted", "true"
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
-    @unittest.skipUnless(os.environ.get("NIXVM_FIREWALL_TEST_CONFIG"),
-                         "live OpenTofu and libvirt resources are only checked by nixvm up")
+    @unittest.skipUnless(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG"),
+                         "live OpenTofu and libvirt resources are only checked by uvm up")
     def test_live_filter_xml_matches_configured_firewall_policy(self):
-        config = json.loads(os.environ["NIXVM_FIREWALL_TEST_CONFIG"])
-        expected = nixvm.build_network_filter(config["filter_name"], config["filter_access"])
+        config = json.loads(os.environ["UBUNTUVM_FIREWALL_TEST_CONFIG"])
+        expected = ubuntu_vm.build_network_filter(config["filter_name"], config["filter_access"])
         actual_xml = subprocess.run(
             ["virsh", "--connect", config["network"]["uri"], "nwfilter-dumpxml", config["filter_name"]],
             check=True, capture_output=True, text=True,
@@ -556,10 +556,10 @@ class NixvmFirewallTest(unittest.TestCase):
         self.assertEqual(primary_nic.find("source").get("network"), config["vm_network"]["name"])
         self.assertEqual(primary_nic.find("filterref").get("filter"), config["filter_name"])
 
-    @unittest.skipUnless(os.environ.get("NIXVM_FIREWALL_TEST_CONFIG"),
-                         "live OpenTofu and libvirt resources are only checked by nixvm up")
+    @unittest.skipUnless(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG"),
+                         "live OpenTofu and libvirt resources are only checked by uvm up")
     def test_live_primary_network_is_nat_with_dhcp(self):
-        config = json.loads(os.environ["NIXVM_FIREWALL_TEST_CONFIG"])
+        config = json.loads(os.environ["UBUNTUVM_FIREWALL_TEST_CONFIG"])
         network = config["vm_network"]
         info = subprocess.run(
             ["virsh", "--connect", network["uri"], "net-info", network["name"]],
@@ -587,22 +587,22 @@ class NixvmFirewallTest(unittest.TestCase):
             f"{test_ip.get('address')}/{test_ip.get('prefix', test_ip.get('netmask'))}", strict=False),
             ipaddress.ip_network(config["network"]["cidr"], strict=False))
 
-    @unittest.skipUnless(os.environ.get("NIXVM_FIREWALL_TEST_CONFIG"),
-                         "guest internet connectivity is checked by nixvm up")
+    @unittest.skipUnless(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG"),
+                         "guest internet connectivity is checked by uvm up")
     def test_guest_can_reach_the_public_internet(self):
-        config = json.loads(os.environ["NIXVM_FIREWALL_TEST_CONFIG"])
+        config = json.loads(os.environ["UBUNTUVM_FIREWALL_TEST_CONFIG"])
         try:
-            nixvm.remote(config["connection"],
+            ubuntu_vm.remote(config["connection"],
                          "curl --fail --silent --show-error --max-time 20 https://example.com/ >/dev/null",
                          capture=True, timeout=30)
         except subprocess.CalledProcessError as error:
             self.fail(f"guest could not reach https://example.com/ (status {error.returncode}); "
                       f"stdout={error.stdout!r}; stderr={error.stderr!r}")
 
-    @unittest.skipUnless(os.environ.get("NIXVM_FIREWALL_TEST_CONFIG"),
-                         "live OpenTofu and libvirt resources are only checked by nixvm up")
+    @unittest.skipUnless(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG"),
+                         "live OpenTofu and libvirt resources are only checked by uvm up")
     def test_live_test_network_matches_configured_subnet_and_is_autostarted(self):
-        config = json.loads(os.environ["NIXVM_FIREWALL_TEST_CONFIG"])
+        config = json.loads(os.environ["UBUNTUVM_FIREWALL_TEST_CONFIG"])
         network = config["network"]
         info = subprocess.run(
             ["virsh", "--connect", network["uri"], "net-info", network["bridge_network"]],
@@ -623,10 +623,10 @@ class NixvmFirewallTest(unittest.TestCase):
         actual_subnet = ipaddress.ip_network(f"{test_ip.get('address')}/{actual_prefix}", strict=False)
         self.assertEqual(actual_subnet, expected_subnet)
 
-    @unittest.skipUnless(os.environ.get("NIXVM_FIREWALL_TEST_CONFIG"),
-                         "guest connectivity is tested by nixvm up after the VM starts")
+    @unittest.skipUnless(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG"),
+                         "guest connectivity is tested by uvm up after the VM starts")
     def test_guest_can_reach_only_the_temporary_allowed_test_port(self):
-        config = json.loads(os.environ["NIXVM_FIREWALL_TEST_CONFIG"])
+        config = json.loads(os.environ["UBUNTUVM_FIREWALL_TEST_CONFIG"])
         network = config["network"]
 
         class ProbeHandler(socketserver.BaseRequestHandler):
@@ -684,7 +684,7 @@ class NixvmFirewallTest(unittest.TestCase):
                 "",
             ])
             try:
-                nixvm.remote(config["connection"], "bash -s", input=script,
+                ubuntu_vm.remote(config["connection"], "bash -s", input=script,
                              capture=True, timeout=30, stderr=subprocess.STDOUT)
             except subprocess.CalledProcessError as error:
                 self.fail(f"guest connectivity probe failed (status {error.returncode}); "

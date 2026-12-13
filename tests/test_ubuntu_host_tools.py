@@ -10,9 +10,9 @@ import types
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("nixvm", Path(__file__).parents[1] / "scripts/nixvm.py")
-nixvm = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(nixvm)
+spec = importlib.util.spec_from_file_location("ubuntu_vm", Path(__file__).parents[1] / "scripts/ubuntu_vm.py")
+ubuntu_vm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ubuntu_vm)
 
 
 class RepositoryTransferTests(unittest.TestCase):
@@ -25,26 +25,26 @@ class RepositoryTransferTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_retry_never_overwrites_existing_guest_checkout(self):
-        with patch.object(nixvm, "ssh_args", return_value=["ssh", "guest"]), \
-             patch.object(nixvm, "output", return_value="yes"):
-            nixvm.copy_checkout({}, self.repo, "/home/user/config")
+        with patch.object(ubuntu_vm, "ssh_args", return_value=["ssh", "guest"]), \
+             patch.object(ubuntu_vm, "output", return_value="yes"):
+            ubuntu_vm.copy_checkout({}, self.repo, "/home/user/config")
 
     def test_partial_unknown_destination_is_rejected(self):
-        with patch.object(nixvm, "ssh_args", return_value=["ssh", "guest"]), \
-             patch.object(nixvm, "output", return_value=""), \
-             patch.object(nixvm, "remote", side_effect=RuntimeError("exists")):
+        with patch.object(ubuntu_vm, "ssh_args", return_value=["ssh", "guest"]), \
+             patch.object(ubuntu_vm, "output", return_value=""), \
+             patch.object(ubuntu_vm, "remote", side_effect=RuntimeError("exists")):
             with self.assertRaises(RuntimeError):
-                nixvm.copy_checkout({}, self.repo, "/home/user/config")
+                ubuntu_vm.copy_checkout({}, self.repo, "/home/user/config")
 
 
 class HostTests(unittest.TestCase):
     def test_guest_host_ca_cleanup_is_safe_with_zsh_unmatched_globs(self):
         with tempfile.TemporaryDirectory() as directory, \
-             patch.object(nixvm, "host_ca_cache_dir", return_value=Path(directory)), \
-             patch.object(nixvm, "remote") as remote:
-            nixvm.sync_guest_host_ca({"guest_config": {"repoPath": "/home/user/nixvm"}})
+             patch.object(ubuntu_vm, "host_ca_cache_dir", return_value=Path(directory)), \
+             patch.object(ubuntu_vm, "remote") as remote:
+            ubuntu_vm.sync_guest_host_ca({"guest_config": {"repoPath": "/home/user/ubuntu-vm"}})
         command = remote.call_args.args[1]
-        self.assertIn("find /home/user/nixvm/nix/machines/host-ca", command)
+        self.assertIn("find /tmp/ubuntu-vm-cas", command)
         self.assertIn("-name 'host-ca-*.pem' -delete", command)
         self.assertNotIn("rm -f", command)
 
@@ -57,30 +57,30 @@ class HostTests(unittest.TestCase):
         }
         for distro, directory in expected.items():
             with self.subTest(distro=distro):
-                paths = nixvm.host_ca_source_directories(
+                paths = ubuntu_vm.host_ca_source_directories(
                     {"ID": distro, "ID_LIKE": ""}
                 )
                 self.assertIn(Path(directory), paths)
 
     def test_host_ca_source_directories_accept_custom_paths(self):
-        with patch.dict(os.environ, {"NIXVM_HOST_CA_DIRS": "/custom/one:/custom/two"}):
-            paths = nixvm.host_ca_source_directories({"ID": "nixos", "ID_LIKE": ""})
+        with patch.dict(os.environ, {"UBUNTUVM_HOST_CA_DIRS": "/custom/one:/custom/two"}):
+            paths = ubuntu_vm.host_ca_source_directories({"ID": "ubuntu", "ID_LIKE": "debian"})
         self.assertEqual(paths[-2:], [Path("/custom/one"), Path("/custom/two")])
 
     def test_ca_parser_ignores_non_certificate_content(self):
-        self.assertEqual(nixvm.certificate_pem_blocks(b"private key or text", ".pem"), [])
+        self.assertEqual(ubuntu_vm.certificate_pem_blocks(b"private key or text", ".pem"), [])
 
     def test_ufw_rule_reconciliation_keeps_exact_matches(self):
         status = "\n".join([
             "Status: active",
-            "[ 1] 192.168.124.1 53/udp ALLOW IN 192.168.124.0/24 # nixvm-nixvm",
-            "[ 2] 192.168.124.1 53/tcp ALLOW IN 192.168.124.0/24 # nixvm-nixvm",
-            "[ 3] 192.168.124.1 8080/tcp ALLOW IN 192.168.124.0/24 # nixvm-nixvm",
-            "[ 4] 192.168.124.1 2049/tcp ALLOW IN 192.168.124.0/24 # nixvm-nixvm",
-            "[ 5] 192.168.124.1 9999/tcp ALLOW IN 192.168.124.0/24 # nixvm-nixvm",
+            "[ 1] 192.168.124.1 53/udp ALLOW IN 192.168.124.0/24 # ubuntu-vm-ubuntu-vm",
+            "[ 2] 192.168.124.1 53/tcp ALLOW IN 192.168.124.0/24 # ubuntu-vm-ubuntu-vm",
+            "[ 3] 192.168.124.1 8080/tcp ALLOW IN 192.168.124.0/24 # ubuntu-vm-ubuntu-vm",
+            "[ 4] 192.168.124.1 2049/tcp ALLOW IN 192.168.124.0/24 # ubuntu-vm-ubuntu-vm",
+            "[ 5] 192.168.124.1 9999/tcp ALLOW IN 192.168.124.0/24 # ubuntu-vm-ubuntu-vm",
             "[ 6] 192.168.124.1 80/tcp ALLOW IN 192.168.124.0/24 # other-rule",
         ])
-        existing = nixvm.parse_ufw_managed_rules(status, "nixvm-nixvm")
+        existing = ubuntu_vm.parse_ufw_managed_rules(status, "ubuntu-vm-ubuntu-vm")
         desired = [
             ("192.168.124.0/24", "192.168.124.1", 53, "udp"),
             ("192.168.124.0/24", "192.168.124.1", 53, "tcp"),
@@ -88,23 +88,23 @@ class HostTests(unittest.TestCase):
             ("192.168.124.0/24", "192.168.124.1", 2049, "tcp"),
             ("192.168.124.0/24", "192.168.124.1", 443, "tcp"),
         ]
-        remove, add = nixvm.reconcile_ufw_rules(existing, desired)
+        remove, add = ubuntu_vm.reconcile_ufw_rules(existing, desired)
         self.assertEqual(remove, [5])
         self.assertEqual(add, [("192.168.124.0/24", "192.168.124.1", 443, "tcp")])
 
     def test_ufw_rules_are_not_touched_when_already_current(self):
-        status = "[ 8] 192.168.124.1 53/udp ALLOW IN 192.168.124.0/24 # nixvm-nixvm"
-        existing = nixvm.parse_ufw_managed_rules(status, "nixvm-nixvm")
+        status = "[ 8] 192.168.124.1 53/udp ALLOW IN 192.168.124.0/24 # ubuntu-vm-ubuntu-vm"
+        existing = ubuntu_vm.parse_ufw_managed_rules(status, "ubuntu-vm-ubuntu-vm")
         desired = [("192.168.124.0/24", "192.168.124.1", 53, "udp")]
-        self.assertEqual(nixvm.reconcile_ufw_rules(existing, desired), ([], []))
+        self.assertEqual(ubuntu_vm.reconcile_ufw_rules(existing, desired), ([], []))
 
     def test_guest_access_waits_up_to_two_minutes_for_dhcp_and_ssh(self):
         events = []
-        with patch.object(nixvm, "wait_guest_ip",
+        with patch.object(ubuntu_vm, "wait_guest_ip",
                           side_effect=lambda _c, timeout: events.append(("ip", timeout))), \
-             patch.object(nixvm, "wait_ssh",
+             patch.object(ubuntu_vm, "wait_ssh",
                           side_effect=lambda _c, timeout: events.append(("ssh", timeout))):
-            nixvm.wait_for_guest_access({})
+            ubuntu_vm.wait_for_guest_access({})
         self.assertEqual(events, [("ip", 120), ("ssh", 120)])
 
     def test_mitmproxy_domain_allowlist_overrides_blocklist_with_glob_and_regex(self):
@@ -139,12 +139,12 @@ class HostTests(unittest.TestCase):
                 ),
             )
             addon_path = Path(__file__).parents[1] / "scripts" / "mitmproxy_policy.py"
-            spec = importlib.util.spec_from_file_location("nixvm_test_mitmproxy_policy", addon_path)
+            spec = importlib.util.spec_from_file_location("ubuntu-vm_test_mitmproxy_policy", addon_path)
             addon = importlib.util.module_from_spec(spec)
             with patch.dict(sys.modules, {"mitmproxy": mitmproxy_stub}), \
-                 patch.dict(os.environ, {"NIXVM_MITMPROXY_POLICY": str(policy_file)}):
+                 patch.dict(os.environ, {"UBUNTUVM_MITMPROXY_POLICY": str(policy_file)}):
                 spec.loader.exec_module(addon)
-                policy = addon.NixvmPolicy()
+                policy = addon.UbuntuVMPolicy()
         self.assertTrue(policy.domain_is_blocked("img.example.com"))
         self.assertFalse(policy.domain_is_blocked("api42.example.com"))
         self.assertTrue(policy.domain_is_blocked("telemetry9.example.net"))
@@ -261,7 +261,7 @@ class HostTests(unittest.TestCase):
         self.assertEqual(spoofed_request.response.status_code, 403)
 
     def test_inspection_hosts_accept_glob_and_regex_patterns(self):
-        patterns = nixvm.mitmproxy_allow_hosts([
+        patterns = ubuntu_vm.mitmproxy_allow_hosts([
             "glob:*.inspect.example.net",
             r"regex:api[0-9]+\.example\.com",
         ])
@@ -270,20 +270,20 @@ class HostTests(unittest.TestCase):
         self.assertNotRegex("other.example.org:443", patterns)
 
     def test_mitmproxy_ca_is_initialized_in_the_persistent_shared_volume(self):
-        with patch.object(nixvm, "run") as run:
-            nixvm.initialize_mitmproxy_ca("docker.io/mitmproxy/mitmproxy:latest")
+        with patch.object(ubuntu_vm, "run") as run:
+            ubuntu_vm.initialize_mitmproxy_ca("docker.io/mitmproxy/mitmproxy:latest")
         run.assert_called_once_with([
             "podman", "run", "--rm", "--volume",
-            "nixvm-shared-mitmproxy-data:/home/mitmproxy/.mitmproxy",
+            "ubuntu-vm-shared-mitmproxy-data:/home/mitmproxy/.mitmproxy",
             "--entrypoint", "mitmdump", "docker.io/mitmproxy/mitmproxy:latest",
             "--set", "confdir=/home/mitmproxy/.mitmproxy",
             "--no-server", "--rfile", "/dev/null",
         ])
 
     def test_hosts_file_is_unchanged_when_hostname_already_has_current_ip(self):
-        hosts = "192.168.124.13 nixvm developer-alias # maintained by user\n"
-        updated, changed = nixvm.hosts_text_with_vm_name(
-            hosts, "192.168.124.13", "nixvm"
+        hosts = "192.168.124.13 ubuntu-vm developer-alias # maintained by user\n"
+        updated, changed = ubuntu_vm.hosts_text_with_vm_name(
+            hosts, "192.168.124.13", "ubuntu-vm"
         )
         self.assertEqual(updated, hosts)
         self.assertFalse(changed)
@@ -291,102 +291,102 @@ class HostTests(unittest.TestCase):
     def test_remove_managed_hostname_preserves_unmanaged_mappings(self):
         hosts = (
             "127.0.0.1 localhost\n"
-            "192.168.124.13 nixvm # Managed by nixvm\n"
-            "192.0.2.5 nixvm manual-alias\n"
-            "198.51.100.7 nixvm extra # Managed by nixvm\n"
+            "192.168.124.13 ubuntu-vm # Managed by ubuntu-vm\n"
+            "192.0.2.5 ubuntu-vm manual-alias\n"
+            "198.51.100.7 ubuntu-vm extra # Managed by ubuntu-vm\n"
         )
-        updated, changed = nixvm.remove_vm_hosts_entry(hosts, "nixvm")
+        updated, changed = ubuntu_vm.remove_vm_hosts_entry(hosts, "ubuntu-vm")
         self.assertTrue(changed)
         self.assertEqual(updated, (
             "127.0.0.1 localhost\n"
-            "192.0.2.5 nixvm manual-alias\n"
+            "192.0.2.5 ubuntu-vm manual-alias\n"
             "198.51.100.7 extra\n"
         ))
 
     def test_remove_managed_hostname_is_idempotent(self):
         hosts = "127.0.0.1 localhost\n"
-        updated, changed = nixvm.remove_vm_hosts_entry(hosts, "nixvm")
+        updated, changed = ubuntu_vm.remove_vm_hosts_entry(hosts, "ubuntu-vm")
         self.assertEqual(updated, hosts)
         self.assertFalse(changed)
 
     def test_lease_lookup_matches_ipv4(self):
-        with patch.object(nixvm, "virsh", return_value="52:54:00:dc:10:01 ipv4 192.168.122.42/24 nixvm -"):
-            self.assertEqual(nixvm.guest_ip({"network": "default", "mac": "52:54:00:dc:10:01"}), "192.168.122.42")
+        with patch.object(ubuntu_vm, "virsh", return_value="52:54:00:dc:10:01 ipv4 192.168.122.42/24 ubuntu-vm -"):
+            self.assertEqual(ubuntu_vm.guest_ip({"network": "default", "mac": "52:54:00:dc:10:01"}), "192.168.122.42")
 
     def test_no_lease_is_retryable(self):
-        with patch.object(nixvm, "virsh", return_value="Expiry Time MAC Protocol IP Hostname"):
+        with patch.object(ubuntu_vm, "virsh", return_value="Expiry Time MAC Protocol IP Hostname"):
             with self.assertRaises(RuntimeError):
-                nixvm.guest_ip({"network": "default", "mac": "52:54:00:dc:10:01"})
+                ubuntu_vm.guest_ip({"network": "default", "mac": "52:54:00:dc:10:01"})
 
     def test_start_is_idempotent_when_already_running(self):
-        with patch.object(nixvm, "domain_state", return_value="running"), \
-             patch.object(nixvm, "virsh") as virsh:
-            nixvm.start_vm({"name": "nixvm"})
+        with patch.object(ubuntu_vm, "domain_state", return_value="running"), \
+             patch.object(ubuntu_vm, "virsh") as virsh:
+            ubuntu_vm.start_vm({"name": "ubuntu-vm"})
         virsh.assert_not_called()
 
     def test_start_starts_a_stopped_vm_and_waits_for_running(self):
         events = []
-        with patch.object(nixvm, "domain_state", side_effect=["shut off", "running"]), \
-             patch.object(nixvm, "virsh", side_effect=lambda _c, *args: events.append(args)), \
-             patch.object(nixvm.time, "monotonic", return_value=0):
-            nixvm.start_vm({"name": "nixvm"})
-        self.assertEqual(events, [("start", "nixvm")])
+        with patch.object(ubuntu_vm, "domain_state", side_effect=["shut off", "running"]), \
+             patch.object(ubuntu_vm, "virsh", side_effect=lambda _c, *args: events.append(args)), \
+             patch.object(ubuntu_vm.time, "monotonic", return_value=0):
+            ubuntu_vm.start_vm({"name": "ubuntu-vm"})
+        self.assertEqual(events, [("start", "ubuntu-vm")])
 
     def test_stop_requests_graceful_shutdown_and_waits(self):
         events = []
-        with patch.object(nixvm, "domain_state", side_effect=["running", "shut off"]), \
-             patch.object(nixvm, "virsh", side_effect=lambda _c, *args: events.append(args)), \
-             patch.object(nixvm.time, "monotonic", return_value=0):
-            nixvm.stop_vm({"name": "nixvm"})
-        self.assertEqual(events, [("shutdown", "nixvm")])
+        with patch.object(ubuntu_vm, "domain_state", side_effect=["running", "shut off"]), \
+             patch.object(ubuntu_vm, "virsh", side_effect=lambda _c, *args: events.append(args)), \
+             patch.object(ubuntu_vm.time, "monotonic", return_value=0):
+            ubuntu_vm.stop_vm({"name": "ubuntu-vm"})
+        self.assertEqual(events, [("shutdown", "ubuntu-vm")])
 
     def test_graceful_stop_timeout_does_not_force_destroy(self):
-        with patch.object(nixvm, "domain_state", return_value="running"), \
-             patch.object(nixvm, "virsh") as virsh, \
-             patch.object(nixvm, "wait_domain_state", side_effect=RuntimeError("timeout")):
+        with patch.object(ubuntu_vm, "domain_state", return_value="running"), \
+             patch.object(ubuntu_vm, "virsh") as virsh, \
+             patch.object(ubuntu_vm, "wait_domain_state", side_effect=RuntimeError("timeout")):
             with self.assertRaisesRegex(RuntimeError, "stop --force"):
-                nixvm.stop_vm({"name": "nixvm"})
-        virsh.assert_called_once_with({"name": "nixvm"}, "shutdown", "nixvm")
+                ubuntu_vm.stop_vm({"name": "ubuntu-vm"})
+        virsh.assert_called_once_with({"name": "ubuntu-vm"}, "shutdown", "ubuntu-vm")
 
     def test_force_stop_is_explicit(self):
         events = []
-        with patch.object(nixvm, "domain_state", return_value="running"), \
-             patch.object(nixvm, "virsh", side_effect=lambda _c, *args: events.append(args)), \
-             patch.object(nixvm, "wait_domain_state") as wait:
-            nixvm.stop_vm({"name": "nixvm"}, force=True)
-        self.assertEqual(events, [("destroy", "nixvm")])
-        wait.assert_called_once_with({"name": "nixvm"}, "shut off", 30)
+        with patch.object(ubuntu_vm, "domain_state", return_value="running"), \
+             patch.object(ubuntu_vm, "virsh", side_effect=lambda _c, *args: events.append(args)), \
+             patch.object(ubuntu_vm, "wait_domain_state") as wait:
+            ubuntu_vm.stop_vm({"name": "ubuntu-vm"}, force=True)
+        self.assertEqual(events, [("destroy", "ubuntu-vm")])
+        wait.assert_called_once_with({"name": "ubuntu-vm"}, "shut off", 30)
 
     def test_ssh_identity_environment_override(self):
         with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(nixvm, "ROOT", Path(tmp)), \
-             patch.object(nixvm, "guest_ip", return_value="192.0.2.12"), \
-             patch.dict(os.environ, {"NIXVM_SSH_IDENTITY": "/repo/nixvm_test_ed25519"}):
-            args = nixvm.ssh_args({"name": "nixvm", "username": "test", "identity": ""})
-        self.assertIn("/repo/nixvm_test_ed25519", args)
+             patch.object(ubuntu_vm, "ROOT", Path(tmp)), \
+             patch.object(ubuntu_vm, "guest_ip", return_value="192.0.2.12"), \
+             patch.dict(os.environ, {"UBUNTUVM_SSH_IDENTITY": "/repo/ubuntu-vm_test_ed25519"}):
+            args = ubuntu_vm.ssh_args({"name": "ubuntu-vm", "username": "test", "identity": ""})
+        self.assertIn("/repo/ubuntu-vm_test_ed25519", args)
         self.assertIn("IdentitiesOnly=yes", args)
 
     def test_bootstrap_resets_only_guest_runtime_host_key(self):
         with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(nixvm, "ROOT", Path(tmp)), \
-             patch.object(nixvm, "guest_ip", return_value="192.0.2.12"), \
-             patch.object(nixvm, "run") as run:
-            nixvm.reset_guest_host_key({"name": "nixvm"})
+             patch.object(ubuntu_vm, "ROOT", Path(tmp)), \
+             patch.object(ubuntu_vm, "guest_ip", return_value="192.0.2.12"), \
+             patch.object(ubuntu_vm, "run") as run:
+            ubuntu_vm.reset_guest_host_key({"name": "ubuntu-vm"})
         run.assert_called_once_with([
-            "ssh-keygen", "-R", "192.0.2.12", "-f", Path(tmp) / ".runtime/nixvm/known_hosts"
+            "ssh-keygen", "-R", "192.0.2.12", "-f", Path(tmp) / ".runtime/ubuntu-vm/known_hosts"
         ], capture=True)
 
     def test_reboot_guest_waits_for_disconnect_reconnect_and_gnome(self):
         errors = [subprocess.CalledProcessError(255, ["ssh"])]
-        with patch.object(nixvm, "remote", side_effect=[None, *errors, None, None]) as remote, \
-             patch.object(nixvm, "wait_ssh") as wait_ssh, \
-             patch.object(nixvm.time, "monotonic", side_effect=[0, 1, 2]), \
-             patch.object(nixvm.time, "sleep"):
-            nixvm.reboot_guest({"name": "nixvm"}, timeout=20)
+        with patch.object(ubuntu_vm, "remote", side_effect=[None, *errors, None, None]) as remote, \
+             patch.object(ubuntu_vm, "wait_ssh") as wait_ssh, \
+             patch.object(ubuntu_vm.time, "monotonic", side_effect=[0, 1, 2]), \
+             patch.object(ubuntu_vm.time, "sleep"):
+            ubuntu_vm.reboot_guest({"name": "ubuntu-vm"}, timeout=20)
         self.assertEqual(remote.call_args_list[0].args[1],
                          "sudo systemd-run --quiet --on-active=2s --collect "
-                         "/run/current-system/sw/bin/systemctl reboot")
-        wait_ssh.assert_called_once_with({"name": "nixvm"}, 18)
+                         "/usr/bin/systemctl reboot")
+        wait_ssh.assert_called_once_with({"name": "ubuntu-vm"}, 18)
         self.assertEqual(remote.call_args_list[-1].args[1],
                          "systemctl is-active graphical.target && "
                          "systemctl is-active display-manager.service")
@@ -394,7 +394,7 @@ class HostTests(unittest.TestCase):
     def test_usb_detach_returns_key_before_ssh_authentication(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            saved = root / ".runtime/nixvm/yubikey.xml"
+            saved = root / ".runtime/ubuntu-vm/yubikey.xml"
             saved.parent.mkdir(parents=True)
             saved.write_text('<hostdev type="usb"><source><address bus="1" device="3"/></source></hostdev>')
             events = []
@@ -405,9 +405,9 @@ class HostTests(unittest.TestCase):
                     return '<domain><devices>' + saved.read_text() + '</devices></domain>'
                 return ""
 
-            with patch.object(nixvm, "ROOT", root), patch.object(nixvm, "virsh", side_effect=virsh), \
-                 patch.object(nixvm, "remote", side_effect=lambda *_: events.append("ssh")):
-                nixvm.usb({"name": "nixvm"}, False)
+            with patch.object(ubuntu_vm, "ROOT", root), patch.object(ubuntu_vm, "virsh", side_effect=virsh), \
+                 patch.object(ubuntu_vm, "remote", side_effect=lambda *_: events.append("ssh")):
+                ubuntu_vm.usb({"name": "ubuntu-vm"}, False)
             self.assertEqual(events, ["dumpxml", "detach-device", "ssh"])
             self.assertFalse(saved.exists())
 
@@ -415,16 +415,16 @@ class HostTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dotfiles = Path(tmp) / "dotfiles"
             dotfiles.mkdir()
-            conn = {"name": "nixvm", "username": "user"}
+            conn = {"name": "ubuntu-vm", "username": "user"}
             settings = {"dotfilesPath": "/home/user/.dotfiles"}
-            with patch.object(nixvm, "connection", return_value=conn), \
-                 patch.object(nixvm, "wait_for_guest_access") as wait_access, \
-                 patch.object(nixvm, "tofu_guest_config", return_value=settings), \
-                 patch.object(nixvm, "tofu_dotfiles_path", return_value=str(dotfiles)), \
-                 patch.object(nixvm, "remote") as remote, \
-                 patch.object(nixvm, "ssh_args", return_value=["ssh", "-i", "/id", "user@192.0.2.10"]), \
-                 patch.object(nixvm, "run") as run:
-                nixvm.update_dotfiles(["-var=name=nixvm"])
+            with patch.object(ubuntu_vm, "connection", return_value=conn), \
+                 patch.object(ubuntu_vm, "wait_for_guest_access") as wait_access, \
+                 patch.object(ubuntu_vm, "tofu_guest_config", return_value=settings), \
+                 patch.object(ubuntu_vm, "tofu_dotfiles_path", return_value=str(dotfiles)), \
+                 patch.object(ubuntu_vm, "remote") as remote, \
+                 patch.object(ubuntu_vm, "ssh_args", return_value=["ssh", "-i", "/id", "user@192.0.2.10"]), \
+                 patch.object(ubuntu_vm, "run") as run:
+                ubuntu_vm.update_dotfiles(["-var=name=ubuntu-vm"])
             wait_access.assert_called_once_with(conn)
             remote.assert_called_once_with(conn, "mkdir -p /home/user/.dotfiles")
             run.assert_called_once_with([
@@ -435,12 +435,12 @@ class HostTests(unittest.TestCase):
     def test_update_dotfiles_raises_when_source_directory_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing"
-            with patch.object(nixvm, "connection", return_value={"name": "nixvm"}), \
-                 patch.object(nixvm, "wait_for_guest_access"), \
-                 patch.object(nixvm, "tofu_guest_config", return_value={"dotfilesPath": "/home/user/.dotfiles"}), \
-                 patch.object(nixvm, "tofu_dotfiles_path", return_value=str(missing)):
+            with patch.object(ubuntu_vm, "connection", return_value={"name": "ubuntu-vm"}), \
+                 patch.object(ubuntu_vm, "wait_for_guest_access"), \
+                 patch.object(ubuntu_vm, "tofu_guest_config", return_value={"dotfilesPath": "/home/user/.dotfiles"}), \
+                 patch.object(ubuntu_vm, "tofu_dotfiles_path", return_value=str(missing)):
                 with self.assertRaises(RuntimeError):
-                    nixvm.update_dotfiles()
+                    ubuntu_vm.update_dotfiles()
 
 
 if __name__ == "__main__":

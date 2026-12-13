@@ -9,7 +9,7 @@ The MX450 visible during development is not a suitable NVENC example.
 
 Enable VT-d/AMD-Vi in firmware. On Ubuntu, configure the appropriate IOMMU kernel
 arguments (`intel_iommu=on` or `amd_iommu=on`, optionally `iommu=pt`) and reboot.
-When `nixvm up` or `nixvm start` finds a selected GPU function bound to another
+When `uvm up` or `uvm start` finds a selected GPU function bound to another
 driver or missing its persistent override, it reports and runs
 `driverctl set-override <PCI address> vfio-pci` before starting or provisioning
 the VM. Use PCI addresses to distinguish identical GPUs rather than blindly
@@ -20,7 +20,7 @@ Inspect before enabling passthrough:
 ```sh
 lspci -nnk
 find /sys/kernel/iommu_groups/ -type l
-scripts/nixvm.py preflight -var-file=nixvm.tfvars
+./uvm preflight -var-file=infrastructure/uvm.tfvars
 ```
 
 Preflight checks companion functions and non-bridge IOMMU peers, and rejects a
@@ -38,19 +38,19 @@ newer supported devices. For older supported cards, select compatible driver
 settings; the stable driver is not a universal legacy-driver solution.
 
 GPU mode uses UEFI/Q35, managed PCI host devices, and host CPU passthrough. SSH
-and `virsh -c qemu:///system console nixvm` remain available. SPICE guest agent
+and `virsh -c qemu:///system console uvm` remain available. SPICE guest agent
 integration and the localhost SPICE display are enabled by default, including
-with GPU passthrough. Run `nixvm spice` on the host to connect with automatic
+with GPU passthrough. Run `uvm spice` on the host to connect with automatic
 resolution resizing enabled; the guest display adjusts to the viewer window.
 The viewer runs through XWayland at scale 1 to avoid oversized guest modes from
 Wayland fractional scaling.
 Extra virt-viewer options can follow the command, for example
-`nixvm spice --full-screen`. A successful `nixvm up` also installs a GNOME app
+`uvm spice --full-screen`. A successful `uvm up` also installs a GNOME app
 launcher and, when your desktop directory exists, a desktop shortcut for the
 SPICE console.
 
 When adding a GPU to an existing VM, first enable the matching guest driver and
-streaming settings in `nix/machines/current.json` and rebuild. Shut down the VM,
+streaming settings in `infrastructure/uvm.tfvars` and run `./uvm rebuild`. Shut down the VM,
 prepare VFIO, then change/apply OpenTofu hardware settings. Changing hardware
 variables does not recopy the configuration repository. Reboot after activation
 to start a clean graphical session on the passed-through GPU.
@@ -69,8 +69,8 @@ all inbound IPv4 traffic from this address. UPnP is disabled and no public/LAN
 port forwarding is created. The VM still uses NAT for outbound package downloads.
 
 ```s
-./nixvm gpu-check
-./nixvm reboot
+./uvm gpu-check
+./uvm reboot
 ```
 
 Use the Moonlight native client to connect to the guest and view the Desktop
@@ -81,7 +81,7 @@ Moonlight and pair its PIN in Sunshine. Start the Desktop entry. Select
 the same mode. Optionally set `streaming.capture_output` to the output identifier
 listed by Sunshine. The server disables HEVC/AV1 in this initial profile. The VM
 has an emulated ICH9 audio device, with playback available through the
-SPICE connection. `nixvm-audio` PipeWire sink supplies Sunshine stream audio even
+SPICE connection. `ubuntu-vm-audio` PipeWire sink supplies Sunshine stream audio even
 without a physical audio output; select it as the desktop's output if necessary.
 
 `gpu-check` runs `nvidia-smi`, `vulkaninfo --summary`, and an actual one-second

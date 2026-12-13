@@ -1,7 +1,7 @@
 variable "name" {
-  description = "VM name and hostname. The nixvm wrapper sets this from -n/--name."
+  description = "VM name and hostname. The uvm wrapper sets this from -n/--name."
   type        = string
-  default     = "nixvm"
+  default     = "uvm"
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{0,30}$", var.name))
     error_message = "Use a lowercase VM name with letters, digits and hyphens."
@@ -183,7 +183,7 @@ variable "host_access" {
   }
 }
 variable "host_firewall" {
-  description = "Host firewall integration: disabled leaves host firewall rules alone; ufw configures persistent UFW rules for NixVM services."
+  description = "Host firewall integration: disabled leaves host firewall rules alone; ufw configures persistent UFW rules for UbuntuVM services."
   type        = string
   default     = "disabled"
   validation {
@@ -381,7 +381,6 @@ variable "toolchains" {
     rust   = optional(bool, false)
     jdk    = optional(bool, false)
     garmin = optional(bool, false)
-    tcc    = optional(bool, false)
   })
   default = {}
 }
@@ -401,11 +400,11 @@ variable "apps" {
       chromium = optional(bool, false)
     }), {})
     coding_agents = optional(object({
-      omp        = optional(bool, false)
-      codex      = optional(bool, false)
-      chatgpt    = optional(bool, false)
-      claudeCode = optional(bool, false)
-      opencode   = optional(bool, false)
+      omp         = optional(bool, false)
+      codex       = optional(bool, false)
+      chatgpt     = optional(bool, false)
+      claudeCode  = optional(bool, false)
+      opencode    = optional(bool, false)
       antigravity = optional(bool, false)
     }), {})
   })
@@ -447,24 +446,24 @@ variable "default_browser" {
     error_message = "default_browser must be either \"firefox\" or \"chromium\"."
   }
 }
-variable "default_coding_agent" {
-  description = "Default coding agent to pin in the GNOME dock. Selecting one also enables it in apps.coding_agents."
-  type        = string
-  default     = "none"
-  validation {
-    condition     = contains(["none", "omp", "codex", "chatgpt", "claudeCode", "opencode", "antigravity"], var.default_coding_agent)
-    error_message = "default_coding_agent must be \"none\", \"omp\", \"codex\", \"chatgpt\", \"claudeCode\", \"opencode\", or \"antigravity\"."
-  }
-}
-variable "additional_nix_pkgs" {
-  description = "Additional Nixpkgs package attribute paths to install in the guest."
+variable "additional_packages" {
+  description = "Additional Ubuntu APT package names to install in the guest."
   type        = list(string)
   default     = []
   validation {
-    condition = length(distinct(var.additional_nix_pkgs)) == length(var.additional_nix_pkgs) && alltrue([
-      for package in var.additional_nix_pkgs : can(regex("^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$", package))
+    condition = length(distinct(var.additional_packages)) == length(var.additional_packages) && alltrue([
+      for package in var.additional_packages : can(regex("^[a-z0-9][a-z0-9+.-]*$", package))
     ])
-    error_message = "additional_nix_pkgs must contain unique Nixpkgs attribute paths, such as ripgrep or python3Packages.pip."
+    error_message = "additional_packages must contain unique Ubuntu APT package names, such as ripgrep or python3-pip."
+  }
+}
+variable "ubuntu_release" {
+  description = "Ubuntu release version used to create a new guest disk."
+  type        = string
+  default     = "26.04"
+  validation {
+    condition     = contains(["26.04"], var.ubuntu_release)
+    error_message = "ubuntu_release must be the supported Ubuntu LTS version \"26.04\"."
   }
 }
 variable "nfs_mounts" {

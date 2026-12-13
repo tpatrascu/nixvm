@@ -2,10 +2,10 @@ locals {
   root            = abspath("${path.module}/..")
   build_dir       = "${local.root}/.build/${var.name}"
   image_cache_dir = "${local.root}/.build/shared"
-  network_index   = var.name == "nixvm" ? 124 : 16 + parseint(substr(md5(var.name), 0, 2), 16) % 200
+  network_index   = var.name == "uvm" ? 125 : 16 + parseint(substr(md5(var.name), 0, 2), 16) % 200
   vm_network_cidr = coalesce(var.vm_network_cidr, "192.168.${local.network_index}.0/24")
   firewall_test_network_cidr = coalesce(var.firewall_test_network_cidr,
-  var.name == "nixvm" ? "192.168.123.0/24" : "10.254.${local.network_index}.0/24")
+  var.name == "uvm" ? "192.168.126.0/24" : "10.254.${local.network_index}.0/24")
   guest_apps = {
     editors = merge(var.apps.editors, {
       zed    = var.apps.editors.zed || var.default_editor == "zed"
@@ -20,12 +20,12 @@ locals {
       chromium = var.apps.browsers.chromium || var.default_browser == "chromium"
     })
     coding_agents = merge(var.apps.coding_agents, {
-      omp        = var.apps.coding_agents.omp || var.default_coding_agent == "omp"
-      codex      = var.apps.coding_agents.codex || var.default_coding_agent == "codex"
-      chatgpt    = var.apps.coding_agents.chatgpt || var.default_coding_agent == "chatgpt"
-      claudeCode = var.apps.coding_agents.claudeCode || var.default_coding_agent == "claudeCode"
-      opencode   = var.apps.coding_agents.opencode || var.default_coding_agent == "opencode"
-      antigravity = var.apps.coding_agents.antigravity || var.default_coding_agent == "antigravity"
+      omp         = var.apps.coding_agents.omp
+      codex       = var.apps.coding_agents.codex
+      chatgpt     = var.apps.coding_agents.chatgpt
+      claudeCode  = var.apps.coding_agents.claudeCode
+      opencode    = var.apps.coding_agents.opencode
+      antigravity = var.apps.coding_agents.antigravity
     })
   }
   guest_config = merge(var.guest, {
@@ -39,8 +39,8 @@ locals {
     defaultTerminal    = var.default_terminal
     defaultShell       = var.default_shell
     defaultBrowser     = var.default_browser
-    defaultCodingAgent = var.default_coding_agent
-    additionalNixPkgs  = var.additional_nix_pkgs
+    additionalPackages = var.additional_packages
+    ubuntuRelease      = var.ubuntu_release
     toolchains         = var.toolchains
     nfsMounts          = var.nfs_mounts
     hostNfsExports     = var.host_nfs_exports
@@ -74,9 +74,9 @@ locals {
   }
   vm_pool_name    = coalesce(var.vm_storage_pool_name, "${var.name}-user")
   vm_pool_path    = coalesce(var.vm_storage_pool_path, "/var/lib/libvirt/images/${local.vm_pool_name}")
-  vm_network_name = "nixvm-${var.name}-nat"
+  vm_network_name = "ubuntu-vm-${var.name}-nat"
   mac_address = var.mac_address != null ? var.mac_address : (
-    var.name == "nixvm" ? "52:54:00:dc:10:01" :
+    var.name == "uvm" ? "52:54:00:dc:11:01" :
     "52:54:00:${substr(md5(var.name), 0, 2)}:${substr(md5(var.name), 2, 2)}:${substr(md5(var.name), 4, 2)}"
   )
   vm_network = {
@@ -179,11 +179,17 @@ locals {
 
 resource "terraform_data" "preflight" {
   triggers_replace = [var.libvirt_uri, local.vm_network_name, jsonencode(var.gpu)]
+  lifecycle {
+    precondition {
+      condition     = terraform.workspace != "nixvm" && var.name != "nixvm"
+      error_message = "The existing nixvm workspace and guest are protected. Use a distinct Ubuntu profile and workspace."
+    }
+  }
   provisioner "local-exec" {
-    command = "python3 \"$NIXVM_ROOT/scripts/nixvm.py\" preflight"
+    command = "python3 \"$UBUNTUVM_ROOT/scripts/ubuntu_vm.py\" preflight"
     environment = {
-      NIXVM_ROOT       = local.root
-      NIXVM_CONNECTION = jsonencode(local.connection)
+      UBUNTUVM_ROOT       = local.root
+      UBUNTUVM_CONNECTION = jsonencode(local.connection)
     }
   }
 }
@@ -249,7 +255,7 @@ resource "terraform_data" "network_filter" {
   }
 }
 
-# Host exports are prepared interactively with scripts/nixvm.py setup-host-nfs.
+# Host exports are prepared interactively with scripts/ubuntu_vm.py setup-host-nfs.
 # This check keeps apply from activating guest mounts before the host export exists.
 resource "terraform_data" "host_nfs" {
   input      = local.host_nfs_config
@@ -264,16 +270,16 @@ resource "terraform_data" "image" {
   triggers_replace = [var.name]
   depends_on       = [terraform_data.preflight]
   provisioner "local-exec" {
-    command = "python3 \"$NIXVM_ROOT/scripts/nixvm.py\" build-image"
+    command = "python3 \"$UBUNTUVM_ROOT/scripts/ubuntu_vm.py\" build-image"
     environment = {
-      NIXVM_ROOT        = local.root
-      NIXVM_BUILD       = local.build_dir
-      NIXVM_IMAGE_CACHE = local.image_cache_dir
-      NIXVM_CONFIG      = jsonencode(local.guest_config)
-      NIXVM_CONNECTION  = jsonencode(local.connection)
-      NIXVM_REPOSITORY  = abspath(pathexpand(var.repository_path))
-      NIXVM_DOTFILES    = abspath(pathexpand(var.dotfiles_path))
-      NIXVM_DISK_GIB    = tostring(var.disk_gib)
+      UBUNTUVM_ROOT        = local.root
+      UBUNTUVM_BUILD       = local.build_dir
+      UBUNTUVM_IMAGE_CACHE = local.image_cache_dir
+      UBUNTUVM_CONFIG      = jsonencode(local.guest_config)
+      UBUNTUVM_CONNECTION  = jsonencode(local.connection)
+      UBUNTUVM_REPOSITORY  = abspath(pathexpand(var.repository_path))
+      UBUNTUVM_DOTFILES    = abspath(pathexpand(var.dotfiles_path))
+      UBUNTUVM_DISK_GIB    = tostring(var.disk_gib)
     }
   }
 }
@@ -308,13 +314,33 @@ resource "libvirt_volume" "user_root" {
       mode  = "0660"
     }
   }
-  create     = { content = { url = "${local.build_dir}/bootstrap.qcow2" } }
+  create     = { content = { url = "${local.build_dir}/ubuntu-root.qcow2" } }
   depends_on = [terraform_data.image, libvirt_pool.vm]
   lifecycle {
     ignore_changes = [
       create, allocation, allocation_unit, capacity_unit,
       physical_unit, target, type,
     ]
+  }
+}
+
+resource "libvirt_volume" "cloud_init" {
+  name       = "${var.name}-cloud-init.iso"
+  pool       = libvirt_pool.vm.name
+  capacity   = 16 * 1024 * 1024
+  allocation = 0
+  target = {
+    format = { type = "raw" }
+    permissions = {
+      owner = tostring(var.storage_owner_uid)
+      group = tostring(var.disk_permissions.gid)
+      mode  = "0660"
+    }
+  }
+  create     = { content = { url = "${local.build_dir}/cloud-init.iso" } }
+  depends_on = [terraform_data.image, libvirt_pool.vm]
+  lifecycle {
+    ignore_changes = [create, allocation, allocation_unit, capacity_unit, physical_unit, target, type]
   }
 }
 
@@ -360,6 +386,11 @@ resource "libvirt_domain" "vm" {
       # EACCES even when the volume's Unix owner and group are correct.
       source = { file = { file = libvirt_volume.user_root.path } }
       target = { dev = "vda", bus = "virtio" }
+      }, {
+      device   = "cdrom"
+      readonly = true
+      source   = { file = { file = libvirt_volume.cloud_init.path } }
+      target   = { dev = "sda", bus = "sata" }
     }]
     interfaces = [
       {
@@ -408,13 +439,13 @@ resource "terraform_data" "bootstrap" {
   # UUID so routine VM lifecycle commands never rerun repository bootstrap.
   triggers_replace = [libvirt_domain.vm.uuid, libvirt_volume.user_root.id]
   provisioner "local-exec" {
-    command = "python3 \"$NIXVM_ROOT/scripts/nixvm.py\" bootstrap"
+    command = "python3 \"$UBUNTUVM_ROOT/scripts/ubuntu_vm.py\" bootstrap"
     environment = {
-      NIXVM_ROOT       = local.root
-      NIXVM_BUILD      = local.build_dir
-      NIXVM_CONNECTION = jsonencode(local.connection)
-      NIXVM_REPOSITORY = abspath(pathexpand(var.repository_path))
-      NIXVM_DOTFILES   = abspath(pathexpand(var.dotfiles_path))
+      UBUNTUVM_ROOT       = local.root
+      UBUNTUVM_BUILD      = local.build_dir
+      UBUNTUVM_CONNECTION = jsonencode(local.connection)
+      UBUNTUVM_REPOSITORY = abspath(pathexpand(var.repository_path))
+      UBUNTUVM_DOTFILES   = abspath(pathexpand(var.dotfiles_path))
     }
   }
 }

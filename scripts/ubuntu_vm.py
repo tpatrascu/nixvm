@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Internal OpenTofu callbacks and helpers for the nixvm wrapper."""
+"""Internal OpenTofu callbacks and helpers for the uvm wrapper."""
 from __future__ import annotations
 
 import argparse
@@ -25,7 +25,13 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS_FILE = Path("/etc/hosts")
-HOSTS_MARKER = "# Managed by nixvm"
+HOSTS_MARKER = "# Managed by ubuntu-vm"
+HOST_APT_PACKAGES = [
+    # qemu-kvm is virtual on newer Ubuntu releases; install its concrete provider.
+    "qemu-system-x86", "libvirt-daemon-system", "libvirt-clients", "qemu-utils", "ovmf",
+    "virt-viewer", "git", "rsync", "python3", "openssh-client", "pcscd",
+    "opensc", "yubikey-manager", "cloud-image-utils", "podman",
+]
 
 
 def run(args, *, capture=False, **kwargs):
@@ -38,8 +44,8 @@ def output(args, **kwargs):
 
 
 def connection():
-    if "NIXVM_CONNECTION" in os.environ:
-        return json.loads(os.environ["NIXVM_CONNECTION"])
+    if "UBUNTUVM_CONNECTION" in os.environ:
+        return json.loads(os.environ["UBUNTUVM_CONNECTION"])
     return json.loads(output(["tofu", f"-chdir={ROOT / 'infrastructure'}", "output", "-json", "connection"]))
 
 
@@ -49,14 +55,25 @@ def virsh(c, *args, **kwargs):
 
 def guest_ip(c):
     leases = virsh(c, "net-dhcp-leases", c["network"], "--mac", c["mac"])
-    for word in leases.split():
-        if "/" in word:
+    candidates = []
+    for line in leases.splitlines():
+        words = line.split()
+        for index, word in enumerate(words):
+            if "/" not in word:
+                continue
             try:
                 ip = ipaddress.ip_interface(word).ip
-                if ip.version == 4:
-                    return str(ip)
             except ValueError:
-                pass
+                continue
+            if ip.version == 4:
+                # libvirt can retain expired leases after a VM is recreated
+                # with the same MAC. Prefer the lease whose reported hostname
+                # matches this VM; otherwise use the latest expiry.
+                hostname = words[index + 1] if index + 1 < len(words) else ""
+                expiry = " ".join(words[:2])
+                candidates.append((hostname == c["name"], expiry, str(ip)))
+    if candidates:
+        return max(candidates)[2]
     raise RuntimeError("No IPv4 DHCP lease yet for the VM MAC")
 
 
@@ -80,7 +97,7 @@ def ssh_args(c, *, tty=False):
     runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
     args = ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={runtime / 'known_hosts'}",
             "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
-    identity = os.environ.get("NIXVM_SSH_IDENTITY") or c.get("identity")
+    identity = os.environ.get("UBUNTUVM_SSH_IDENTITY") or c.get("identity")
     if identity:
         # Older up runs passed a quoted scalar to OpenTofu, which stored the
         # quote characters in the connection output. Accept that state format.
@@ -130,9 +147,9 @@ def wait_for_guest_access(c, *, ip_timeout=120, ssh_timeout=120):
 
 
 def reboot_guest(c, timeout=600):
-    """Reboot into the just-activated generation and verify GNOME starts."""
+    """Reboot the Ubuntu guest and verify GNOME starts."""
     remote(c, "sudo systemd-run --quiet --on-active=2s --collect "
-           "/run/current-system/sw/bin/systemctl reboot")
+           "/usr/bin/systemctl reboot")
     deadline = time.monotonic() + timeout
     disconnected = False
     while time.monotonic() < deadline:
@@ -208,65 +225,103 @@ def stop_vm(c, timeout=120, force=False):
 
 
 def build_image():
-    if "NIXVM_CONNECTION" in os.environ:
+    if "UBUNTUVM_CONNECTION" in os.environ:
         preflight(connection())
-    settings = json.loads(os.environ["NIXVM_CONFIG"])
-    build = Path(os.environ["NIXVM_BUILD"])
+    settings = json.loads(os.environ["UBUNTUVM_CONFIG"])
+    build = Path(os.environ["UBUNTUVM_BUILD"])
     build.mkdir(parents=True, exist_ok=True)
-    image_cache = Path(os.environ.get("NIXVM_IMAGE_CACHE", ROOT / ".build" / "shared"))
+    image_cache = Path(os.environ.get("UBUNTUVM_IMAGE_CACHE", ROOT / ".build" / "shared"))
     image_cache.mkdir(parents=True, exist_ok=True)
-    bootstrap_settings = {
-        key: settings[key] for key in (
-            "username", "uid", "gid", "timezone", "locale", "keyboard", "sshPublicKeys"
-        ) if key in settings
+    release = settings.get("ubuntuRelease", "26.04")
+    release_images = {
+        "26.04": (
+            "https://cloud-images.ubuntu.com/releases/26.04/release",
+            "ubuntu-26.04-server-cloudimg-amd64.img",
+        ),
     }
-    bootstrap_settings["hostname"] = "nixvm-bootstrap"
-    bootstrap_settings["mitmproxy"] = {"enabled": False, "proxyUrl": ""}
-    bootstrap_key = hashlib.sha256(json.dumps(bootstrap_settings, sort_keys=True).encode()).hexdigest()[:16]
-    base_image = image_cache / f"bootstrap-{bootstrap_key}.qcow2"
-    image = build / "bootstrap.qcow2"
-    snapshot = build / "nix-source"
-    if snapshot.exists():
-        shutil.rmtree(snapshot)
-    shutil.copytree(ROOT / "nix", snapshot, ignore=shutil.ignore_patterns("current.json", "result*"))
-    (snapshot / "machines/current.json").write_text(json.dumps(bootstrap_settings, indent=2) + "\n")
-    stage_host_ca_certificates(snapshot)
-    proxy_ca = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
-    if proxy_ca.is_file():
-        shutil.copyfile(proxy_ca, snapshot / "machines" / "mitmproxy-ca.pem")
-    nix = ["nix", "--extra-experimental-features", "nix-command flakes"]
+    if release not in release_images:
+        raise ValueError(f"Unsupported Ubuntu cloud image release: {release}")
+    image_directory, image_name = release_images[release]
+    image_url = f"{image_directory}/{image_name}"
+    image_sums_url = f"{image_directory}/SHA256SUMS"
+    base_image = image_cache / f"ubuntu-{release}-server-cloudimg-amd64.qcow2"
+    image = build / "ubuntu-root.qcow2"
+    cloud_init_iso = build / "cloud-init.iso"
     if not base_image.is_file():
-        result_link = image_cache / f"image-result-{os.getpid()}"
-        run([*nix, "build", f"path:{snapshot}#bootstrap", "--out-link", result_link])
-        images = list(result_link.rglob("*.qcow2"))
-        if len(images) != 1:
-            raise RuntimeError(f"Expected one QCOW2 image, found {len(images)}")
-        temporary_base = image_cache / f"{base_image.name}.{os.getpid()}.tmp"
-        shutil.copyfile(images[0], temporary_base)
-        temporary_base.replace(base_image)
-        result_link.unlink(missing_ok=True)
-    print(f"Using shared bootstrap base image: {base_image}")
+        import urllib.request
+        from urllib.error import URLError
+        temporary_download = image_cache / f"{base_image.name}.{os.getpid()}.download"
+        try:
+            with urllib.request.urlopen(image_sums_url, timeout=30) as response:
+                sums = response.read().decode("ascii")
+            expected = next((line.split()[0] for line in sums.splitlines()
+                             if line.split()[-1].lstrip("*") == image_name), None)
+            if expected is None:
+                raise RuntimeError(f"Ubuntu checksum list did not contain {image_name}")
+            digest = hashlib.sha256()
+            with urllib.request.urlopen(image_url, timeout=60) as response, temporary_download.open("wb") as target:
+                while chunk := response.read(1024 * 1024):
+                    digest.update(chunk)
+                    target.write(chunk)
+            if digest.hexdigest() != expected:
+                raise RuntimeError("Downloaded Ubuntu cloud image failed its published SHA256 check")
+            temporary_base = image_cache / f"{base_image.name}.{os.getpid()}.tmp"
+            run(["qemu-img", "convert", "-O", "qcow2", temporary_download, temporary_base])
+            temporary_base.replace(base_image)
+        except (URLError, OSError) as error:
+            raise RuntimeError(f"Could not download the Ubuntu {release} cloud image: {error}") from error
+        finally:
+            temporary_download.unlink(missing_ok=True)
+    print(f"Using verified Ubuntu {release} cloud image: {base_image}")
     shutil.copyfile(base_image, image)
-    # Each VM gets its own writable copy and virtual disk capacity.
-    run(["qemu-img", "resize", image, os.environ["NIXVM_DISK_GIB"] + "G"])
+    run(["qemu-img", "resize", image, os.environ["UBUNTUVM_DISK_GIB"] + "G"])
 
-    build_workstation_cache(build, settings)
-
-
-def build_workstation_cache(build, settings):
-    """Build the selected workstation closure into the host Nix store."""
-    snapshot = build / "workstation-source"
-    if snapshot.exists():
-        shutil.rmtree(snapshot)
-    shutil.copytree(ROOT / "nix", snapshot, ignore=shutil.ignore_patterns("current.json", "result*"))
-    (snapshot / "machines/current.json").write_text(json.dumps(settings, indent=2) + "\n")
-    stage_host_ca_certificates(snapshot)
-    proxy_ca = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
-    if proxy_ca.is_file():
-        shutil.copyfile(proxy_ca, snapshot / "machines" / "mitmproxy-ca.pem")
-    run(["nix", "--extra-experimental-features", "nix-command flakes",
-         "build", f"path:{snapshot}#default", "--out-link", build / "workstation-result"])
-
+    username = settings["username"]
+    user_data = {
+        "hostname": settings["hostname"],
+        "manage_etc_hosts": True,
+        # This image boots a single virtio NIC and uses systemd-networkd. Keep
+        # the renderer explicit so later desktop package changes cannot
+        # default netplan to an uninstalled NetworkManager service.
+        "network": {
+            "version": 2,
+            "renderer": "networkd",
+            "ethernets": {"enp1s0": {"dhcp4": True, "dhcp6": True}},
+        },
+        # `system_info.default_user` is image configuration, not user-data.
+        # Define the account explicitly so cloud-init applies our UID, GID,
+        # and authorized keys instead of silently using the image's `ubuntu`
+        # default account.
+        "users": [{
+            "name": username,
+            "uid": settings["uid"],
+            "gecos": username,
+            "primary_group": username,
+            "groups": ["adm", "sudo"],
+            "shell": "/bin/bash",
+            "lock_passwd": True,
+            "sudo": ["ALL=(ALL) NOPASSWD:ALL"],
+            "ssh_authorized_keys": settings["sshPublicKeys"],
+        }],
+        "ssh_pwauth": False,
+        "disable_root": True,
+        "package_update": False,
+        "runcmd": [
+            ["groupmod", "--gid", str(settings["gid"]), username],
+            ["systemctl", "enable", "--now", "ssh.service"],
+            ["sh", "-c", "printf '%s\\n' 'PasswordAuthentication no' 'PermitRootLogin no' > /etc/ssh/sshd_config.d/90-ubuntu-vm.conf"],
+            ["systemctl", "reload", "ssh.service"],
+        ],
+    }
+    metadata = {"instance-id": f"ubuntu-vm-{settings['hostname']}", "local-hostname": settings["hostname"]}
+    user_data_path = build / "user-data"
+    metadata_path = build / "meta-data"
+    user_data_path.write_text("#cloud-config\n" + json.dumps(user_data, indent=2) + "\n")
+    metadata_path.write_text(json.dumps(metadata) + "\n")
+    # `--disk-format` is the qemu-img container format (raw here); `--filesystem`
+    # selects the ISO9660 filesystem that cloud-init reads from the seed volume.
+    run(["cloud-localds", "--disk-format", "raw", "--filesystem", "iso",
+         cloud_init_iso, user_data_path, metadata_path])
 
 def remove_image_cache(name):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
@@ -571,7 +626,7 @@ def define_network_filter_config(name, access, uri):
     filter_uuid = existing_network_filter_uuid(uri, name)
     root = build_network_filter(name, access, filter_uuid)
 
-    with tempfile.NamedTemporaryFile(mode="wb", prefix="nixvm-nwfilter-", suffix=".xml") as xml:
+    with tempfile.NamedTemporaryFile(mode="wb", prefix="ubuntu-vm-nwfilter-", suffix=".xml") as xml:
         ET.ElementTree(root).write(xml, encoding="utf-8", xml_declaration=True)
         xml.flush()
         run(["virsh", "--connect", uri, "nwfilter-define", xml.name])
@@ -585,14 +640,14 @@ def network_filter_refresh_units(name, policy_file):
     python = sys.executable
     policy_file = Path(policy_file).resolve()
     service = f"""[Unit]
-Description=Refresh NixVM host network filter addresses
+Description=Refresh UbuntuVM host network filter addresses
 
 [Service]
 Type=oneshot
 ExecStart={systemd_unit_value(python)} {systemd_unit_value(script)} refresh-network-filter --policy-file={systemd_unit_value(policy_file)}
 """
     timer = f"""[Unit]
-Description=Refresh NixVM host network filter addresses after network changes
+Description=Refresh UbuntuVM host network filter addresses after network changes
 
 [Timer]
 OnBootSec=15s
@@ -608,7 +663,7 @@ WantedBy=timers.target
 
 def install_network_filter_refresh(name, access, uri):
     """Install a small user timer so address and prefix blocks follow roaming."""
-    state_dir = Path.home() / ".local" / "share" / "nixvm" / name
+    state_dir = Path.home() / ".local" / "share" / "ubuntu-vm" / name
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     state_dir.chmod(0o700)
     policy_file = state_dir / "network-filter-policy.json"
@@ -658,17 +713,17 @@ def cleanup_network_filter_refresh(name):
     user_unit_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
     (user_unit_dir / f"{unit_name}.timer").unlink(missing_ok=True)
     (user_unit_dir / f"{unit_name}.service").unlink(missing_ok=True)
-    state_dir = Path.home() / ".local" / "share" / "nixvm" / name
+    state_dir = Path.home() / ".local" / "share" / "ubuntu-vm" / name
     (state_dir / "network-filter-policy.json").unlink(missing_ok=True)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def define_network_filter(extra=()):
-    if "NIXVM_FILTER_NAME" in os.environ:
-        name = os.environ["NIXVM_FILTER_NAME"]
-        access = json.loads(os.environ["NIXVM_NETWORK_ACCESS"])
-        uri = json.loads(os.environ["NIXVM_CONNECTION"])["uri"]
+    if "UBUNTUVM_FILTER_NAME" in os.environ:
+        name = os.environ["UBUNTUVM_FILTER_NAME"]
+        access = json.loads(os.environ["UBUNTUVM_NETWORK_ACCESS"])
+        uri = json.loads(os.environ["UBUNTUVM_CONNECTION"])["uri"]
     else:
         config = tofu_firewall_test_config(extra)
         name = config["filter_name"]
@@ -787,7 +842,7 @@ def ensure_podman():
         distribution = values.get("PRETTY_NAME", values.get("ID", "unknown"))
         if shutil.which("apt-get") is None:
             raise RuntimeError(
-                f"Podman is missing on {distribution}; install Podman and rerun nixvm up."
+                f"Podman is missing on {distribution}; install Podman and rerun uvm up."
             )
         admin = host_admin_prefix()
         print(f"Installing Podman on {distribution} for the host user service.")
@@ -866,12 +921,12 @@ def ensure_podman_subids():
     if running.returncode:
         raise RuntimeError(
             "Could not check for running rootless Podman containers before changing "
-            "subordinate IDs. Resolve the Podman error and rerun nixvm up."
+            "subordinate IDs. Resolve the Podman error and rerun uvm up."
         )
     if running.stdout.strip():
         raise RuntimeError(
             "Rootless Podman needs subordinate UID/GID ranges, but this account has "
-            "running containers. Stop them before rerunning nixvm up; podman system "
+            "running containers. Stop them before rerunning uvm up; podman system "
             "migrate must stop rootless containers for the mapping change."
         )
 
@@ -899,30 +954,30 @@ def systemd_unit_value(value):
 
 
 def mitmproxy_quadlet(config, policy_dir, web_password):
-    safe_name = "nixvm-shared-mitmproxy"
+    safe_name = "ubuntu-vm-shared-mitmproxy"
     # Quadlet parses this as a systemd unit value; preserve regex backslashes
     # through that layer so it does not reject the entire Exec= command.
     allow_hosts = mitmproxy_allow_hosts(config["inspect_domains"]).replace("\\", "\\\\")
     upstream_ca = Path(policy_dir) / "upstream-ca-bundle.pem"
     upstream_ca_arg = (
-        " --set=ssl_verify_upstream_trusted_ca=/etc/mitmproxy/nixvm/upstream-ca-bundle.pem"
+        " --set=ssl_verify_upstream_trusted_ca=/etc/mitmproxy/ubuntu-vm/upstream-ca-bundle.pem"
         if upstream_ca.is_file() else ""
     )
     return f"""[Unit]
-Description=NixVM shared HTTPS inspection proxy
+Description=UbuntuVM shared HTTPS inspection proxy
 [Container]
 ContainerName={safe_name}
 Image={config['image']}
 AutoUpdate=registry
-Label=io.nixvm.service=nixvm-shared-mitmproxy
+Label=io.ubuntu-vm.service=ubuntu-vm-shared-mitmproxy
 # Share the host network namespace so route and DNS changes from NetworkManager
 # take effect immediately when the laptop switches between wired and Wi-Fi.
 Network=host
-Volume={systemd_unit_value(policy_dir)}:/etc/mitmproxy/nixvm:ro
+Volume={systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro
 Volume={safe_name}-data:/home/mitmproxy/.mitmproxy
-Environment=NIXVM_MITMPROXY_POLICY=/etc/mitmproxy/nixvm/policy.json
+Environment=UBUNTUVM_MITMPROXY_POLICY=/etc/mitmproxy/ubuntu-vm/policy.json
 Entrypoint=mitmweb
-Exec=--mode regular@0.0.0.0:8080 --web-host 127.0.0.1 --web-port 8081 --set=web_open_browser=false --set=web_password={web_password} --set=confdir=/home/mitmproxy/.mitmproxy --set=show_ignored_hosts=true{upstream_ca_arg} --allow-hosts="{allow_hosts}" -s /etc/mitmproxy/nixvm/mitmproxy_policy.py
+Exec=--mode regular@0.0.0.0:8080 --web-host 127.0.0.1 --web-port 8081 --set=web_open_browser=false --set=web_password={web_password} --set=confdir=/home/mitmproxy/.mitmproxy --set=show_ignored_hosts=true{upstream_ca_arg} --allow-hosts="{allow_hosts}" -s /etc/mitmproxy/ubuntu-vm/mitmproxy_policy.py
 
 [Service]
 Restart=always
@@ -934,19 +989,19 @@ WantedBy=default.target
 
 def mitmproxy_update_units(podman_path):
     return """[Unit]
-Description=Update NixVM mitmproxy container image
+Description=Update UbuntuVM mitmproxy container image
 
 [Service]
 Type=oneshot
-ExecStart={podman} auto-update --filter label=io.nixvm.service=nixvm-shared-mitmproxy
+ExecStart={podman} auto-update --filter label=io.ubuntu-vm.service=ubuntu-vm-shared-mitmproxy
 """.format(podman=podman_path), """[Unit]
-Description=Daily update check for NixVM mitmproxy
+Description=Daily update check for UbuntuVM mitmproxy
 
 [Timer]
 OnCalendar=daily
 Persistent=true
 RandomizedDelaySec=1h
-Unit=nixvm-mitmproxy-update.service
+Unit=ubuntu-vm-mitmproxy-update.service
 
 [Install]
 WantedBy=timers.target
@@ -955,9 +1010,9 @@ WantedBy=timers.target
 
 def remove_legacy_mitmproxy_services(quadlet_dir):
     """Retire pre-shared per-VM services that occupied gateway port 8080."""
-    for unit_file in quadlet_dir.glob("nixvm-*-mitmproxy.container"):
+    for unit_file in quadlet_dir.glob("ubuntu-vm-*-mitmproxy.container"):
         unit_name = unit_file.stem
-        if unit_name == "nixvm-shared-mitmproxy":
+        if unit_name == "ubuntu-vm-shared-mitmproxy":
             continue
         subprocess.run(["systemctl", "--user", "disable", "--now", f"{unit_name}.service"],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -972,7 +1027,7 @@ def remove_legacy_mitmproxy_services(quadlet_dir):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def initialize_mitmproxy_ca(image, volume_name="nixvm-shared-mitmproxy-data"):
+def initialize_mitmproxy_ca(image, volume_name="ubuntu-vm-shared-mitmproxy-data"):
     """Generate the persistent mitmproxy CA before exposing its public cert."""
     run([
         "podman", "run", "--rm", "--volume",
@@ -1011,7 +1066,7 @@ def setup_host_mitmproxy(extra=()):
     if linger != "yes":
         run(admin + ["loginctl", "enable-linger", user_name])
 
-    data_dir = Path.home() / ".local" / "share" / "nixvm" / "shared" / "mitmproxy"
+    data_dir = Path.home() / ".local" / "share" / "ubuntu-vm" / "shared" / "mitmproxy"
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     data_dir.chmod(0o700)
     policy_dir = data_dir / "policy"
@@ -1051,7 +1106,7 @@ def setup_host_mitmproxy(extra=()):
     quadlet_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "containers" / "systemd"
     quadlet_dir.mkdir(parents=True, exist_ok=True)
     remove_legacy_mitmproxy_services(quadlet_dir)
-    unit_name = "nixvm-shared-mitmproxy"
+    unit_name = "ubuntu-vm-shared-mitmproxy"
     unit_file = quadlet_dir / f"{unit_name}.container"
     user_unit_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
     user_unit_dir.mkdir(parents=True, exist_ok=True)
@@ -1061,8 +1116,8 @@ def setup_host_mitmproxy(extra=()):
         unit_file.chmod(0o600)
 
     update_service, update_timer = mitmproxy_update_units(shutil.which("podman"))
-    update_service_file = user_unit_dir / "nixvm-mitmproxy-update.service"
-    update_timer_file = user_unit_dir / "nixvm-mitmproxy-update.timer"
+    update_service_file = user_unit_dir / "ubuntu-vm-mitmproxy-update.service"
+    update_timer_file = user_unit_dir / "ubuntu-vm-mitmproxy-update.timer"
     for path, contents in ((update_service_file, update_service), (update_timer_file, update_timer)):
         if not path.exists() or path.read_text(encoding="utf-8") != contents:
             path.write_text(contents, encoding="utf-8")
@@ -1073,10 +1128,10 @@ def setup_host_mitmproxy(extra=()):
     # mitmproxy can defer CA creation while every configured TLS host is passed
     # through. Initialize the shared volume explicitly so bootstrap can always
     # distribute its public CA certificate, even with an empty inspect list.
-    container = "nixvm-shared-mitmproxy"
+    container = "ubuntu-vm-shared-mitmproxy"
     initialize_mitmproxy_ca(config["image"], f"{container}-data")
     run(["systemctl", "--user", "daemon-reload"])
-    run(["systemctl", "--user", "enable", "--now", "nixvm-mitmproxy-update.timer"])
+    run(["systemctl", "--user", "enable", "--now", "ubuntu-vm-mitmproxy-update.timer"])
     run(["systemctl", "--user", "restart", f"{unit_name}.service"])
     wait_tcp_listener(config["gateway"], 8080)
     wait_tcp_listener("127.0.0.1", 8081)
@@ -1093,16 +1148,16 @@ def setup_host_mitmproxy(extra=()):
 def cleanup_host_mitmproxy(name):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
         raise ValueError(f"Invalid VM name for mitmproxy cleanup: {name!r}")
-    unit_name = "nixvm-shared-mitmproxy"
+    unit_name = "ubuntu-vm-shared-mitmproxy"
     quadlet_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "containers" / "systemd"
     unit_file = quadlet_dir / f"{unit_name}.container"
     user_unit_dir = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
-    update_timer_file = user_unit_dir / "nixvm-mitmproxy-update.timer"
-    update_service_file = user_unit_dir / "nixvm-mitmproxy-update.service"
+    update_timer_file = user_unit_dir / "ubuntu-vm-mitmproxy-update.timer"
+    update_service_file = user_unit_dir / "ubuntu-vm-mitmproxy-update.service"
     subprocess.run(["systemctl", "--user", "disable", "--now",
-                    "nixvm-mitmproxy-update.timer"], check=False)
+                    "ubuntu-vm-mitmproxy-update.timer"], check=False)
     subprocess.run(["systemctl", "--user", "stop",
-                    "nixvm-mitmproxy-update.service"], check=False)
+                    "ubuntu-vm-mitmproxy-update.service"], check=False)
     subprocess.run(["systemctl", "--user", "disable", "--now",
                     f"{unit_name}-forwarder.service"], check=False)
     if unit_file.exists():
@@ -1116,7 +1171,7 @@ def cleanup_host_mitmproxy(name):
     if shutil.which("podman"):
         subprocess.run(["podman", "rm", "--force", unit_name], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    shutil.rmtree(Path.home() / ".local" / "share" / "nixvm" / "shared" / "mitmproxy",
+    shutil.rmtree(Path.home() / ".local" / "share" / "ubuntu-vm" / "shared" / "mitmproxy",
                   ignore_errors=True)
     (ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem").unlink(missing_ok=True)
     print("Stopped the shared managed mitmproxy service; its Podman CA volume was retained.")
@@ -1134,7 +1189,7 @@ def ufw_probe_allow_commands(admin, config, marker):
 
 def run_firewall_tests(extra):
     config = tofu_firewall_test_config(extra)
-    # Direct `nixvm firewall-test` runs must refresh the host filter too; the
+    # Direct `uvm firewall-test` runs must refresh the host filter too; the
     # live comparison below should never inspect a stale definition.
     define_network_filter_config(config["filter_name"], config["filter_access"],
                                  config["connection"]["uri"])
@@ -1142,9 +1197,9 @@ def run_firewall_tests(extra):
     wait_ssh(config["connection"], timeout=300)
     firewall = tofu_host_firewall_config(extra)
     admin = host_admin_prefix() if firewall["method"] == "ufw" else None
-    probe_marker = f"nixvm-{firewall['name']}-firewall-test"
+    probe_marker = f"ubuntu-vm-{firewall['name']}-firewall-test"
     env = os.environ.copy()
-    env["NIXVM_FIREWALL_TEST_CONFIG"] = json.dumps(config)
+    env["UBUNTUVM_FIREWALL_TEST_CONFIG"] = json.dumps(config)
     try:
         if admin is not None:
             # The test listener is temporary and isn't one of the VM's services.
@@ -1259,7 +1314,7 @@ def configure_host_firewall(extra=()):
         raise RuntimeError("host_firewall is set to 'ufw', but ufw is not installed on the host.")
 
     admin = host_admin_prefix()
-    marker = f"nixvm-{config['name']}"
+    marker = f"ubuntu-vm-{config['name']}"
     rules = [
         (config["network_cidr"], config["gateway"], 53, "udp"),
         (config["network_cidr"], config["gateway"], 53, "tcp"),
@@ -1309,10 +1364,10 @@ def host_ca_source_directories(values=None, root=Path("/")):
     elif distro_ids & {"suse", "opensuse", "opensuse-leap", "opensuse-tumbleweed"}:
         paths.append("/etc/pki/trust/anchors")
 
-    # Allow hosts with a custom trust layout (including NixOS configurations)
+    # Allow hosts with a custom trust layout (including custom Linux certificate layouts)
     # to add administrator-managed source directories without importing the
     # host's generated full CA bundle.
-    paths.extend(filter(None, os.environ.get("NIXVM_HOST_CA_DIRS", "").split(os.pathsep)))
+    paths.extend(filter(None, os.environ.get("UBUNTUVM_HOST_CA_DIRS", "").split(os.pathsep)))
     result = []
     for path in paths:
         candidate = (root / path.lstrip("/")) if root != Path("/") else Path(path)
@@ -1384,33 +1439,6 @@ def refresh_host_ca_cache():
     return sorted(cache.glob("host-ca-*.pem"))
 
 
-def stage_host_ca_certificates(nix_root):
-    """Copy the last explicit host CA snapshot into a temporary Nix source tree."""
-    destination = Path(nix_root) / "machines" / "host-ca"
-    destination.mkdir(parents=True, exist_ok=True)
-    for old in destination.glob("host-ca-*.pem"):
-        old.unlink()
-    staged = []
-    for certificate in sorted(host_ca_cache_dir().glob("host-ca-*.pem")):
-        target = destination / certificate.name
-        shutil.copyfile(certificate, target)
-        target.chmod(0o644)
-        staged.append(target)
-    return staged
-
-
-def sync_guest_host_ca(c):
-    """Mirror the last explicit host CA snapshot into the guest checkout."""
-    target = c["guest_config"]["repoPath"].rstrip("/") + "/nix/machines/host-ca"
-    remote(c, f"mkdir -p {shlex.quote(target)} && find {shlex.quote(target)} "
-              "-maxdepth 1 -type f -name 'host-ca-*.pem' -delete")
-    certificates = sorted(host_ca_cache_dir().glob("host-ca-*.pem"))
-    if certificates:
-        ssh = ssh_args(c)
-        run(["rsync", "-a", "--protect-args", "-e", shlex.join(ssh[:-1]),
-             *[str(path) for path in certificates], f"{ssh[-1]}:{target}/"])
-    return [target + "/" + path.name for path in certificates]
-
 
 def host_nfs_distro(values):
     distro_ids = {values.get("ID", "").lower(), *values.get("ID_LIKE", "").lower().split()}
@@ -1469,7 +1497,7 @@ def validate_host_nfs_path(value):
 def host_nfs_exports_file(name):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
         raise ValueError(f"Invalid VM name for NFS exports: {name}")
-    return Path("/etc/exports.d") / f"nixvm-{name}.exports"
+    return Path("/etc/exports.d") / f"ubuntu-vm-{name}.exports"
 
 
 def host_nfs_exports_text(config, cidrs=None):
@@ -1478,7 +1506,7 @@ def host_nfs_exports_text(config, cidrs=None):
     exports = config["exports"]
     sources = sorted({validate_host_nfs_path(export["host_path"]) for export in exports})
     clients = " ".join(f"{cidr}(rw,sync,root_squash,no_subtree_check)" for cidr in cidrs)
-    return "# Managed by nixvm; edit host_nfs_exports in OpenTofu instead.\n" + "".join(
+    return "# Managed by ubuntu-vm; edit host_nfs_exports in OpenTofu instead.\n" + "".join(
         f"{source} {clients}\n" for source in sources
     )
 
@@ -1486,7 +1514,7 @@ def host_nfs_exports_text(config, cidrs=None):
 def check_host_nfs(config=None):
     if config is None:
         try:
-            config = json.loads(os.environ["NIXVM_HOST_NFS_CONFIG"])
+            config = json.loads(os.environ["UBUNTUVM_HOST_NFS_CONFIG"])
         except KeyError as error:
             raise RuntimeError("Host NFS check needs the selected OpenTofu configuration.") from error
     if not config["exports"]:
@@ -1494,7 +1522,7 @@ def check_host_nfs(config=None):
         if exports_file.exists():
             raise RuntimeError(
                 f"A managed host NFS export still exists at {exports_file}; set host_nfs_exports = [] "
-                "and rerun the selected variable file with 'nixvm nfs cleanup' before applying."
+                "and rerun the selected variable file with 'uvm nfs cleanup' before applying."
             )
         print("No host_nfs_exports are configured; no host export check is needed.")
         return
@@ -1504,7 +1532,7 @@ def check_host_nfs(config=None):
     if not exports_file.is_file() or exports_file.read_text() != expected:
         raise RuntimeError(
             f"Host NFS exports are not configured for these variables. Run "
-            "'nixvm nfs setup' with the selected variable file in a terminal first."
+            "'uvm nfs setup' with the selected variable file in a terminal first."
         )
     values = host_os_release()
     _, _, service = host_nfs_distro(values)
@@ -1531,6 +1559,96 @@ def host_admin_prefix():
     if shutil.which("sudo") is None:
         raise RuntimeError("Host setup needs root privileges; run as root or install sudo.")
     return ["sudo"]
+
+
+def hosts_text_with_vm_name(contents, address, hostname):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", hostname):
+        raise ValueError(f"Invalid VM hostname for {HOSTS_FILE}: {hostname!r}")
+    address = str(ipaddress.ip_address(address))
+    lines = contents.splitlines()
+    matches = []
+    for index, line in enumerate(lines):
+        body, _, comment = line.partition("#")
+        fields = body.split()
+        if len(fields) >= 2 and hostname in fields[1:]:
+            try:
+                existing_address = str(ipaddress.ip_address(fields[0]))
+            except ValueError:
+                continue
+            matches.append((index, fields, comment, existing_address))
+    if any(existing == address for _, _, _, existing in matches):
+        return contents, False
+    for index, fields, comment, _ in reversed(matches):
+        aliases = [alias for alias in fields[1:] if alias != hostname]
+        lines[index] = " ".join([fields[0], *aliases]) if aliases else None
+        if lines[index] and comment:
+            lines[index] += f" #{comment.lstrip()}"
+    lines = [line for line in lines if line is not None]
+    lines.append(f"{address} {hostname} {HOSTS_MARKER}")
+    return "\n".join(lines) + "\n", True
+
+
+def confirm_vm_hosts_change(hostname):
+    if not sys.stdin.isatty():
+        raise RuntimeError("Adding the VM hostname requires an interactive terminal; run uvm up directly in a terminal.")
+    print(f"Add {hostname} to /etc/hosts (required for Sunshine)")
+    answer = input(f"Add or update the managed {hostname} entry in /etc/hosts? Type 'yes' to proceed: ").strip().lower()
+    if answer != "yes":
+        raise RuntimeError("Hostname setup cancelled; /etc/hosts was not changed.")
+
+
+def write_hosts_file(contents, prefix):
+    if HOSTS_FILE.is_symlink():
+        raise RuntimeError(f"{HOSTS_FILE} is a symlink managed by the host OS; update it through that system's configuration.")
+    mode = HOSTS_FILE.stat().st_mode & 0o777
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=prefix, delete=False) as staged:
+        staged.write(contents)
+        staged_path = Path(staged.name)
+    try:
+        run(host_admin_prefix() + ["install", "-m", format(mode, "04o"), str(staged_path), str(HOSTS_FILE)])
+    finally:
+        staged_path.unlink(missing_ok=True)
+
+
+def setup_host_hostname():
+    c = connection()
+    hostname = c["name"]
+    address = wait_guest_ip(c)
+    contents = HOSTS_FILE.read_text(encoding="utf-8")
+    updated, changed = hosts_text_with_vm_name(contents, address, hostname)
+    if not changed:
+        print(f"The host already resolves {hostname} to {address}.")
+        return
+    if not any(hostname in line.partition("#")[0].split()[1:] for line in contents.splitlines() if line.strip()):
+        confirm_vm_hosts_change(hostname)
+    write_hosts_file(updated, "ubuntu-vm-hosts-")
+    print(f"Updated {hostname} -> {address} in {HOSTS_FILE}.")
+
+
+def cleanup_host_hostname(hostname):
+    if HOSTS_FILE.is_symlink():
+        raise RuntimeError(f"{HOSTS_FILE} is a symlink managed by the host OS; remove {hostname} through that system's configuration.")
+    contents = HOSTS_FILE.read_text(encoding="utf-8")
+    lines = contents.splitlines()
+    kept = []
+    changed = False
+    for line in lines:
+        body, separator, comment = line.partition("#")
+        fields = body.split()
+        if len(fields) >= 2 and hostname in fields[1:] and separator and comment.strip().startswith("Managed by ubuntu-vm"):
+            aliases = [alias for alias in fields[1:] if alias != hostname]
+            if aliases:
+                line = " ".join([fields[0], *aliases]) + f" #{comment.lstrip()}"
+                kept.append(line)
+            changed = True
+        else:
+            kept.append(line)
+    if not changed:
+        print(f"No managed {hostname} entry in {HOSTS_FILE}.")
+        return
+    newline = "\n" if contents.endswith("\n") else ""
+    write_hosts_file("\n".join(kept) + newline, "ubuntu-vm-hosts-")
+    print(f"Removed managed {hostname} entry from {HOSTS_FILE}.")
 
 
 def configure_host_nfs(extra):
@@ -1592,7 +1710,7 @@ def configure_host_nfs(extra):
                 run(admin + ["pacman", "-S", "--needed", "--noconfirm", package])
             else:
                 run(admin + ["zypper", "--non-interactive", "install", package])
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="nixvm-exports-") as staged:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="ubuntu-vm-exports-") as staged:
             staged.write(contents)
             staged.flush()
             run(admin + ["install", "-d", "-m", "0755", "/etc/exports.d"])
@@ -1612,23 +1730,29 @@ def configure_host_nfs(extra):
     print("Removed the managed NFS export file. The NFS server package and service were left installed.")
 
 
-def copy_checkout(c, source, destination, *, settings=None):
+def copy_checkout(c, source, destination):
     quoted = shlex.quote(destination)
     exists = output(ssh_args(c) + [f"if test -e {quoted}/.git; then echo yes; fi"])
     if exists == "yes":
         print(f"Preserving existing guest checkout: {destination}")
         return
-    # Never merge a fresh copy into an unknown/partially copied directory.
     remote(c, f"test ! -e {quoted} || {{ echo 'Destination exists without .git; inspect it before retrying' >&2; exit 1; }}")
-    with tempfile.TemporaryDirectory(prefix="nixvm-stage-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ubuntu-vm-stage-") as tmp:
         staged = Path(tmp) / "checkout"
-        shutil.copytree(source, staged, symlinks=True)
-        if settings is not None:
-            (staged / "nix/machines/current.json").write_text(json.dumps(settings, indent=2) + "\n")
-            stage_host_ca_certificates(staged / "nix")
-        target = destination + ".nixvm-staging"
+        shutil.copytree(
+            source,
+            staged,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(
+                ".build", ".runtime", ".aws", ".codex", ".agents",
+                ".terraform", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+                ".venv", "venv", "node_modules", "__pycache__",
+                "*_ed25519", "*_rsa", "*.pem", "*.key", "*.p12", "*.pfx",
+                "known_hosts",
+            ),
+        )
+        target = destination + ".ubuntu-vm-staging"
         remote(c, f"mkdir -p {shlex.quote(str(Path(destination).parent))} {shlex.quote(target)}")
-        # rsync argv is generated without involving an interpolated shell on the host.
         ssh = ssh_args(c)
         run(["rsync", "-a", "--delete", "--protect-args", "-e", shlex.join(ssh[:-1]),
              str(staged) + "/", f"{ssh[-1]}:{target}/"])
@@ -1637,291 +1761,73 @@ def copy_checkout(c, source, destination, *, settings=None):
 
 def bootstrap():
     c = connection()
-    # Bootstrap only runs on initial provisioning or an explicit reprovision.
-    # A recreated NixOS disk can generate a new host key at the same DHCP IP.
     wait_guest_ip(c)
     reset_guest_host_key(c)
     wait_ssh(c)
     config = c["guest_config"]
-    copy_checkout(c, os.environ["NIXVM_DOTFILES"], config["dotfilesPath"])
-    copy_checkout(c, os.environ["NIXVM_REPOSITORY"], config["repoPath"], settings=config)
-    guest_host_cas = sync_guest_host_ca(c)
-    sync_guest_mitmproxy_ca(c)
-    # Refresh the host cache for the exact settings being provisioned, including
-    # explicit reprovisions where the VM config may have changed since the
-    # bootstrap image was originally built.
-    build_workstation_cache(Path(os.environ["NIXVM_BUILD"]), config)
-    copy_workstation_closure(c)
-    flake = "path:" + config["repoPath"] + "/nix#nixvm"
-    guest_ca = config["repoPath"].rstrip("/") + "/nix/machines/mitmproxy-ca.pem"
-    local_ca = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
-    proxy_ca = local_ca.is_file() and config.get("mitmproxy", {}).get("enabled")
-    bundle = (f"/tmp/nixvm-ca-{os.getpid()}.pem"
-              if proxy_ca or guest_host_cas else None)
-    run_nixos_rebuild(c, flake, config,
-                      ca_bundle=bundle,
-                      ca_certificate=guest_ca if proxy_ca else None,
-                      additional_ca_certificates=guest_host_cas)
+    copy_checkout(c, os.environ["UBUNTUVM_DOTFILES"], config["dotfilesPath"])
+    copy_checkout(c, os.environ["UBUNTUVM_REPOSITORY"], config["repoPath"])
+    c["guest_config"] = config
+    copy_host_cas_to_guest(c)
+    copy_proxy_ca_to_guest(c, config)
+    apply_guest_configuration(c, config)
     reboot_guest(c)
-    print("Provisioned and rebooted into the graphical system. SSH and GNOME are ready.")
+    print("Ubuntu configuration applied and the guest rebooted.")
 
 
-def copy_workstation_closure(c):
-    """Import the host-built workstation closure into the guest Nix store."""
-    result = Path(os.environ["NIXVM_BUILD"]) / "workstation-result"
-    toplevel = str(result.resolve(strict=True))
-    paths = output(["nix-store", "--query", "--requisites", toplevel]).splitlines()
-    if not paths:
-        raise RuntimeError(f"No store paths found in workstation closure {toplevel}")
-    print(f"Copying {len(paths)} host-cached workstation store paths to the guest.")
-
-    exporter = subprocess.Popen(["nix-store", "--export", *paths], stdout=subprocess.PIPE)
-    assert exporter.stdout is not None
-    try:
-        importer = subprocess.run(
-            ssh_args(c) + ["sudo nix-store --import"],
-            stdin=exporter.stdout,
-            check=False,
-        )
-    finally:
-        exporter.stdout.close()
-    export_status = exporter.wait()
-    if importer.returncode:
-        raise subprocess.CalledProcessError(importer.returncode, importer.args)
-    if export_status:
-        raise subprocess.CalledProcessError(export_status, exporter.args)
-
-
-def run_nixos_rebuild(c, flake, settings, *, ca_bundle=None, ca_certificate=None,
-                      additional_ca_certificates=()):
-    """Build with the managed proxy even when the active system predates it."""
-    rebuild = "sudo nixos-rebuild switch --flake " + shlex.quote(flake)
-    proxy = settings.get("mitmproxy", {})
-    proxy_enabled = proxy.get("enabled") and proxy.get("proxyUrl")
-    if not (proxy_enabled or ca_bundle or additional_ca_certificates):
-        return remote(c, rebuild)
-    runtime_environment = {}
-    if proxy_enabled:
-        proxy_url = proxy["proxyUrl"]
-        runtime_environment.update({
-            "http_proxy": proxy_url,
-            "https_proxy": proxy_url,
-            "all_proxy": proxy_url,
-            "no_proxy": "localhost,127.0.0.1,::1",
-            "HTTP_PROXY": proxy_url,
-            "HTTPS_PROXY": proxy_url,
-            "ALL_PROXY": proxy_url,
-            "NO_PROXY": "localhost,127.0.0.1,::1",
-        })
-    ca_file = ca_bundle or "/etc/ssl/certs/ca-certificates.crt"
-    if proxy_enabled or ca_bundle:
-        runtime_environment.update({
-            "SSL_CERT_FILE": ca_file,
-            "REQUESTS_CA_BUNDLE": ca_file,
-            "CURL_CA_BUNDLE": ca_file,
-            "NODE_EXTRA_CA_CERTS": ca_file,
-            "NIX_SSL_CERT_FILE": ca_file,
-            "GIT_SSL_CAINFO": ca_file,
-            "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH": ca_file,
-        })
-    set_environment = ("sudo systemctl set-environment " + shlex.join(
-        [f"{key}={value}" for key, value in runtime_environment.items()]
-    )) if runtime_environment else None
-    unset_environment = ("sudo systemctl unset-environment " + shlex.join(
-        list(runtime_environment)
-    )) if runtime_environment else None
-    if ca_bundle:
-        unset_environment = ((unset_environment + "; ") if unset_environment else "") + \
-            "sudo rm -f -- " + shlex.quote(ca_bundle)
-    rebuild = "sudo env NIX_REMOTE=local " + shlex.join(
-        [f"{key}={value}" for key, value in runtime_environment.items()]
-    ) + " nixos-rebuild switch --flake " + shlex.quote(flake)
-    command = ["set -e"]
-    if ca_bundle:
-        certificates = ([ca_certificate] if ca_certificate else []) + list(additional_ca_certificates)
-        quoted_certificates = " ".join(shlex.quote(path) for path in certificates)
-        append_certificates = f" {quoted_certificates}" if quoted_certificates else ""
-        command.append(
-            "sudo sh -c " + shlex.quote(
-                "cat /etc/ssl/certs/ca-certificates.crt "
-                + append_certificates
-                + " > " + shlex.quote(ca_bundle)
-                + " && chmod 0644 " + shlex.quote(ca_bundle)
-            )
-        )
-    if set_environment:
-        command.append(set_environment)
-    if unset_environment:
-        command.append(f"trap {shlex.quote(unset_environment)} EXIT")
-    if runtime_environment:
-        command.append("sudo systemctl restart nix-daemon.service")
-    command.append(rebuild)
-    return remote(c, "sh -c " + shlex.quote("\n".join(command)))
+def apply_guest_configuration(c, settings):
+    """Transfer public settings and run the idempotent Ubuntu guest configurator."""
+    settings = dict(settings)
+    agents = settings.get("apps", {}).get("coding_agents", {})
+    if agents.get("claudeCode"):
+        settings["agentIcons"] = {
+            "claudeCode": (ROOT / "assets/icons/claude-code.svg").read_text(),
+        }
+    with tempfile.TemporaryDirectory(prefix="ubuntu-vm-config-") as tmp:
+        settings_path = Path(tmp) / "settings.json"
+        settings_path.write_text(json.dumps(settings, indent=2) + "\n")
+        ssh = ssh_args(c)
+        remote_settings = f"/tmp/ubuntu-vm-settings-{os.getpid()}.json"
+        remote_script = f"/tmp/ubuntu-vm-guest-{os.getpid()}.py"
+        run(["rsync", "-a", "--protect-args", "-e", shlex.join(ssh[:-1]),
+             str(ROOT / "scripts" / "ubuntu_guest.py"), f"{ssh[-1]}:{remote_script}"])
+        run(["rsync", "-a", "--protect-args", "-e", shlex.join(ssh[:-1]),
+             str(settings_path), f"{ssh[-1]}:{remote_settings}"])
+        remote(c, "set +e; "
+               f"sudo python3 {shlex.quote(remote_script)} {shlex.quote(remote_settings)}; "
+               "guest_status=$?; "
+               f"sudo rm -f {shlex.quote(remote_script)} {shlex.quote(remote_settings)}; "
+               "exit \"$guest_status\"")
 
 
-def hosts_text_with_vm_name(contents, address, hostname):
-    """Add or refresh the managed VM hostname without changing user entries."""
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", hostname):
-        raise ValueError(f"Invalid VM hostname for {HOSTS_FILE}: {hostname!r}")
-    address = str(ipaddress.ip_address(address))
-    lines = contents.splitlines()
-    matching_lines = []
-    for index, line in enumerate(lines):
-        body, _, comment = line.partition("#")
-        fields = body.split()
-        if len(fields) < 2 or hostname not in fields[1:]:
-            continue
-        try:
-            existing_address = str(ipaddress.ip_address(fields[0]))
-        except ValueError:
-            continue
-        matching_lines.append((index, fields, comment, existing_address))
-
-    entry = f"{address} {hostname} {HOSTS_MARKER}"
-    if any(existing_address == address for _, _, _, existing_address in matching_lines):
-        return contents, False
-
-    for index, fields, comment, _ in reversed(matching_lines):
-        remaining_aliases = [alias for alias in fields[1:] if alias != hostname]
-        if remaining_aliases:
-            replacement = " ".join([fields[0], *remaining_aliases])
-            if comment:
-                replacement += f" #{comment.lstrip()}"
-            lines[index] = replacement
-        else:
-            lines[index] = None
-    lines = [line for line in lines if line is not None]
-    lines.append(entry)
-    return "\n".join(lines) + ("\n" if contents.endswith("\n") or contents == "" else ""), True
-
-
-def vm_hosts_entry_exists(contents, hostname):
-    """Return whether /etc/hosts already maps any address to hostname."""
-    for line in contents.splitlines():
-        body = line.partition("#")[0]
-        fields = body.split()
-        if hostname in fields[1:]:
-            return True
-    return False
-
-
-def remove_vm_hosts_entry(contents, hostname):
-    """Remove only nixvm-managed host mappings for the selected hostname."""
-    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", hostname):
-        raise ValueError(f"Invalid VM hostname for {HOSTS_FILE}: {hostname!r}")
-    lines = contents.splitlines()
-    changed = False
-    for index, line in enumerate(lines):
-        body, separator, comment = line.partition("#")
-        fields = body.split()
-        if (len(fields) < 2 or hostname not in fields[1:]
-                or not separator or not comment.strip().startswith("Managed by nixvm")):
-            continue
-        aliases = [alias for alias in fields[1:] if alias != hostname]
-        lines[index] = " ".join([fields[0], *aliases]) if aliases else None
-        changed = True
-    lines = [line for line in lines if line is not None]
-    if not changed:
-        return contents, False
-    return "\n".join(lines) + ("\n" if contents.endswith("\n") or contents == "" else ""), True
-
-
-def confirm_vm_hosts_change(hostname):
-    if not sys.stdin.isatty():
-        raise RuntimeError("Adding the VM hostname requires an interactive terminal for confirmation; run nixvm up directly in a terminal.")
-    print(f"Add {hostname} to /etc/hosts (required for Sunshine)")
-    answer = input(f"Add or update the managed {hostname} entry in /etc/hosts? Type 'yes' to proceed: ").strip().lower()
-    if answer != "yes":
-        raise RuntimeError("Hostname setup cancelled; /etc/hosts was not changed.")
-
-
-def setup_host_hostname():
-    c = connection()
-    hostname = c["name"]
-    address = wait_guest_ip(c)
-    if HOSTS_FILE.is_symlink():
-        raise RuntimeError(f"{HOSTS_FILE} is a symlink managed by the host OS; add the {hostname} mapping through that system's configuration.")
-    contents = HOSTS_FILE.read_text(encoding="utf-8")
-    updated, changed = hosts_text_with_vm_name(contents, address, hostname)
-    if not changed:
-        print(f"The host already resolves {hostname} to {address}; no hosts file change is needed.")
-        return
-    entry_exists = vm_hosts_entry_exists(contents, hostname)
-    if not entry_exists:
-        confirm_vm_hosts_change(hostname)
-    mode = HOSTS_FILE.stat().st_mode & 0o777
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="nixvm-hosts-", delete=False) as staged:
-        staged.write(updated)
-        staged_path = Path(staged.name)
-    try:
-        run(host_admin_prefix() + ["install", "-m", format(mode, "04o"), str(staged_path), str(HOSTS_FILE)])
-    finally:
-        staged_path.unlink(missing_ok=True)
-    action = "Updated" if entry_exists else "Added"
-    print(f"{action} {hostname} -> {address} in {HOSTS_FILE}.")
-
-
-def cleanup_host_hostname(hostname):
-    if HOSTS_FILE.is_symlink():
-        raise RuntimeError(f"{HOSTS_FILE} is a symlink managed by the host OS; remove the {hostname} mapping through that system's configuration.")
-    contents = HOSTS_FILE.read_text(encoding="utf-8")
-    updated, changed = remove_vm_hosts_entry(contents, hostname)
-    if not changed:
-        print(f"No nixvm-managed {hostname} entry in {HOSTS_FILE}.")
-        return
-    mode = HOSTS_FILE.stat().st_mode & 0o777
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="nixvm-hosts-", delete=False) as staged:
-        staged.write(updated)
-        staged_path = Path(staged.name)
-    try:
-        run(host_admin_prefix() + ["install", "-m", format(mode, "04o"), str(staged_path), str(HOSTS_FILE)])
-    finally:
-        staged_path.unlink(missing_ok=True)
-    print(f"Removed managed {hostname} entry from {HOSTS_FILE}.")
+def copy_host_cas_to_guest(c):
+    cache_dir = host_ca_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    remote_dir = "/tmp/ubuntu-vm-cas"
+    remote(c, f"mkdir -p {shlex.quote(remote_dir)}")
+    ssh = ssh_args(c)
+    run(["rsync", "-a", "--delete", "--protect-args", "-e", shlex.join(ssh[:-1]),
+         str(host_ca_cache_dir()) + "/", f"{ssh[-1]}:{remote_dir}/"])
 
 
 def update_config(extra=()):
-    """Build and activate the host checkout's NixOS config in the existing guest."""
+    """Apply current OpenTofu guest settings to the selected Ubuntu VM."""
     c = connection()
-    # OpenTofu may report apply complete before the guest networking and SSH
-    # service are reachable, especially on a fresh or slow VM startup.
     wait_for_guest_access(c)
-    # Connection outputs can lag current tfvars before apply or on an existing
-    # VM. Evaluate the machine settings from the selected OpenTofu inputs.
     settings = tofu_guest_config(extra)
     c["guest_config"] = settings
-    sync_guest_mitmproxy_ca(c)
-    guest_host_cas = sync_guest_host_ca(c)
-    remote_stage = f"/tmp/nixvm-config-{os.getpid()}-{time.time_ns()}"
-    with tempfile.TemporaryDirectory(prefix="nixvm-config-") as tmp:
-        staged_nix = Path(tmp) / "nix"
-        shutil.copytree(ROOT / "nix", staged_nix,
-                        ignore=shutil.ignore_patterns("current.json", "result*"))
-        staged_host_cas = stage_host_ca_certificates(staged_nix)
-        ca_certificate = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
-        if ca_certificate.is_file():
-            shutil.copyfile(ca_certificate, staged_nix / "machines" / "mitmproxy-ca.pem")
-        (staged_nix / "machines/current.json").write_text(
-            json.dumps(settings, indent=2) + "\n"
-        )
+    copy_host_cas_to_guest(c)
+    copy_proxy_ca_to_guest(c, settings)
+    apply_guest_configuration(c, settings)
+    print("Ubuntu guest settings applied.")
 
-        remote(c, f"mkdir -m 700 {shlex.quote(remote_stage)}")
-        try:
-            ssh = ssh_args(c)
-            run(["rsync", "-a", "--delete", "--protect-args", "-e", shlex.join(ssh[:-1]),
-                 str(staged_nix) + "/", f"{ssh[-1]}:{remote_stage}/nix/"])
-            flake = f"path:{remote_stage}/nix#nixvm"
-            guest_ca = f"{remote_stage}/nix/machines/mitmproxy-ca.pem"
-            proxy_ca = ca_certificate.is_file() and settings.get("mitmproxy", {}).get("enabled")
-            bundle = (f"/tmp/nixvm-ca-{os.getpid()}.pem"
-                      if proxy_ca or staged_host_cas else None)
-            run_nixos_rebuild(c, flake, settings,
-                              ca_bundle=bundle,
-                              ca_certificate=guest_ca if proxy_ca else None,
-                              additional_ca_certificates=guest_host_cas)
-        finally:
-            remote(c, f"rm -rf -- {shlex.quote(remote_stage)}")
-    print("Activated the host NixOS configuration in the guest.")
+
+def copy_proxy_ca_to_guest(c, settings):
+    local_ca = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
+    if settings.get("mitmproxy", {}).get("enabled") and local_ca.is_file():
+        ssh = ssh_args(c)
+        run(["rsync", "-a", "--protect-args", "-e", shlex.join(ssh[:-1]),
+             str(local_ca), f"{ssh[-1]}:/tmp/ubuntu-vm-mitmproxy-ca.crt"])
 
 
 def update_dotfiles(extra=()):
@@ -1941,17 +1847,6 @@ def update_dotfiles(extra=()):
     print(f"Synced host dotfiles ({source}) to {destination} in the guest.")
 
 
-def sync_guest_mitmproxy_ca(c):
-    """Keep the managed proxy CA in the guest checkout for ordinary rebuilds."""
-    certificate = ROOT / ".runtime" / "shared" / "mitmproxy-ca-cert.pem"
-    if not certificate.is_file():
-        return
-    target = c["guest_config"]["repoPath"].rstrip("/") + "/nix/machines/mitmproxy-ca.pem"
-    remote(c, f"mkdir -p {shlex.quote(str(Path(target).parent))}")
-    ssh = ssh_args(c)
-    run(["rsync", "-a", "--protect-args", "-e", shlex.join(ssh[:-1]),
-         str(certificate), f"{ssh[-1]}:{target}"])
-
 
 def copy_host_cas(extra=()):
     """Explicitly snapshot selected host CA anchors and activate them in the guest."""
@@ -1960,8 +1855,9 @@ def copy_host_cas(extra=()):
 
 
 def preflight(c):
+    install_missing_host_packages()
     failures = []
-    for name in ["nix", "tofu", "virsh", "git", "ssh", "rsync", "qemu-img"]:
+    for name in ["tofu", "virsh", "git", "ssh", "rsync", "qemu-img", "cloud-localds"]:
         if not shutil.which(name):
             failures.append(f"Missing host command: {name}")
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -1975,6 +1871,45 @@ def preflight(c):
         raise RuntimeError("Preflight failed:\n  " + "\n  ".join(dict.fromkeys(failures)))
     ensure_vfio_devices(c)
     print("Host preflight passed. GPU reset/NVENC/display still require guest verification.")
+
+
+def install_missing_host_packages():
+    """Install the documented host packages on Debian/Ubuntu when absent."""
+    values = host_os_release()
+    distro_ids = {values.get("ID", "").lower(), *values.get("ID_LIKE", "").lower().split()}
+    if not distro_ids & {"debian", "ubuntu"} or not shutil.which("apt-get"):
+        missing_commands = [
+            name for name in ("virsh", "git", "ssh", "rsync", "qemu-img", "cloud-localds")
+            if not shutil.which(name)
+        ]
+        if not missing_commands:
+            return
+        raise RuntimeError(
+            "Automatic host package installation currently requires an apt-based host. "
+            "Install the packages providing these missing commands manually on this distribution: "
+            + ", ".join(missing_commands)
+        )
+    missing = []
+    for package in HOST_APT_PACKAGES:
+        result = subprocess.run(
+            ["dpkg-query", "-W", "-f=${db:Status-Abbrev}", package],
+            text=True, capture_output=True, check=False,
+        )
+        if result.returncode != 0 or not result.stdout.startswith("ii"):
+            missing.append(package)
+    if not missing:
+        return
+    privilege = [] if os.geteuid() == 0 else ["sudo"]
+    if privilege and not shutil.which("sudo"):
+        raise RuntimeError("Missing host packages require root access; install sudo or run the setup as root.")
+    print("Installing missing host packages: " + ", ".join(missing))
+    try:
+        run([*privilege, "apt-get", "update"])
+        run([*privilege, "apt-get", "install", "-y", *missing])
+    finally:
+        # Host dependencies stay installed, but don't retain downloaded .deb
+        # archives as a package cache on the host.
+        run([*privilege, "apt-get", "clean"])
 
 
 def gpu_preflight_failures(c):
@@ -2066,14 +2001,14 @@ def ensure_vfio_devices(c):
 def forward(c):
     socket = output(["gpgconf", "--list-dirs", "agent-extra-socket"])
     run(["gpgconf", "--launch", "gpg-agent"])
-    pcsc = Path(os.environ.get("NIXVM_HOST_PCSC", "/run/pcscd/pcscd.comm"))
+    pcsc = Path(os.environ.get("UBUNTUVM_HOST_PCSC", "/run/pcscd/pcscd.comm"))
     if not pcsc.is_socket():
         raise RuntimeError("Start the host pcscd socket/service before forwarding")
-    remote(c, "nixvm-token-mode shared")
+    remote(c, "ubuntu-vm-token-mode shared")
     uid = c["uid"]
     guest_gpg = output(ssh_args(c) + ["gpgconf --list-dirs agent-socket"])
     remote(c, f"mkdir -p {shlex.quote(str(Path(guest_gpg).parent))}")
-    pcsc_target = f"/run/user/{uid}/nixvm/pcsc.sock"
+    pcsc_target = f"/run/user/{uid}/ubuntu-vm/pcsc.sock"
     print("Forwarding GPG and PC/SC; PIN dialogs may appear on the host. Ctrl-C stops forwarding.")
     # A separate stable SSH control socket allows USB attach/detach to stop and
     # restart this exact foreground tunnel without modifying SSH configuration.
@@ -2112,15 +2047,15 @@ def usb(c, attach, selector=None):
         control = saved.parent / "forward-control"
         if control.exists():
             run(ssh_args(c)[:-1] + ["-S", str(control), "-O", "exit", ssh_args(c)[-1]])
-        remote(c, "nixvm-token-mode usb")
+        remote(c, "ubuntu-vm-token-mode usb")
         saved.write_text(xml)
         try:
             virsh(c, "attach-device", c["name"], str(saved), "--live")
         except Exception:
             saved.unlink(missing_ok=True)
-            remote(c, "nixvm-token-mode shared")
+            remote(c, "ubuntu-vm-token-mode shared")
             raise
-        print("USB attached. Run nixvm-gpg for local GPG, and reopen Firefox for PIV/FIDO2.")
+        print("USB attached. Run ubuntu-vm-gpg for local GPG, and reopen Firefox for PIV/FIDO2.")
     else:
         if not saved.exists():
             raise RuntimeError("No saved YubiKey attachment; inspect virsh dumpxml if it was attached manually")
@@ -2136,18 +2071,18 @@ def usb(c, attach, selector=None):
         )
         if attached:
             virsh(c, "detach-device", c["name"], str(saved), "--live")
-        remote(c, "nixvm-token-mode shared")
+        remote(c, "ubuntu-vm-token-mode shared")
         saved.unlink()
-        print("Key returned to host. Run scripts/nixvm.py forward again to restore shared access.")
+        print("Key returned to host. Run scripts/ubuntu_vm.py forward again to restore shared access.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["build-image", "remove-image", "define-network-filter", "refresh-network-filter", "cleanup-network-filter-refresh", "firewall-test", "check-host-nfs", "setup-host-nfs", "setup-host-firewall", "setup-host-mitmproxy", "cleanup-host-mitmproxy", "setup-hostname", "cleanup-hostname", "bootstrap", "preflight", "ssh", "spice", "forward", "ensure-vm-nat",
-                        "usb-attach", "usb-detach", "rebuild", "rollback", "password", "reboot", "start", "stop",
+    parser.add_argument("command", choices=["build-image", "remove-image", "define-network-filter", "refresh-network-filter", "cleanup-network-filter-refresh", "firewall-test", "check-host-nfs", "setup-host-nfs", "setup-host-firewall", "setup-host-mitmproxy", "cleanup-host-mitmproxy", "setup-hostname", "cleanup-hostname", "bootstrap", "preflight", "install-host-dependencies", "ssh", "spice", "forward", "ensure-vm-nat",
+                        "usb-attach", "usb-detach", "rebuild", "password", "reboot", "start", "stop",
                         "reprovision", "import-public-keys", "gpu-check", "token-check", "update-config", "update-dotfiles", "copy-host-cas", "ip"])
-    parser.add_argument("--name", default=os.environ.get("NIXVM_PROFILE", "nixvm"),
-                        help="VM name for remove-image (defaults to nixvm)")
+    parser.add_argument("--name", default=os.environ.get("UBUNTUVM_PROFILE", "uvm"),
+                        help="VM name for remove-image (defaults to uvm)")
     parser.add_argument("--policy-file", help="Saved JSON policy for refresh-network-filter")
     parser.add_argument("--device", help="YubiKey USB port name or serial; mandatory if selection is ambiguous")
     parser.add_argument("--timeout", type=int, default=120, help="Seconds to wait for start/stop transitions (default: 120)")
@@ -2189,12 +2124,14 @@ def main():
     if args.command == "cleanup-hostname":
         return cleanup_host_hostname(args.name)
     if args.command == "check-host-nfs":
-        config = (json.loads(os.environ["NIXVM_HOST_NFS_CONFIG"])
-                  if "NIXVM_HOST_NFS_CONFIG" in os.environ
+        config = (json.loads(os.environ["UBUNTUVM_HOST_NFS_CONFIG"])
+                  if "UBUNTUVM_HOST_NFS_CONFIG" in os.environ
                   else tofu_host_nfs_config(extra))
         return check_host_nfs(config)
     if args.command == "bootstrap":
         return bootstrap()
+    if args.command == "install-host-dependencies":
+        return install_missing_host_packages()
     if args.command == "preflight" and extra:
         # Evaluate variables without creating resources or requiring prior state.
         value = run(["tofu", f"-chdir={ROOT / 'infrastructure'}", "console", *extra],
@@ -2217,9 +2154,7 @@ def main():
     elif args.command == "password":
         run(ssh_args(c, tty=True) + ["sudo passwd " + shlex.quote(c["username"])])
     elif args.command == "rebuild":
-        remote(c, "nixvm-rebuild switch")
-    elif args.command == "rollback":
-        remote(c, "sudo nixos-rebuild switch --rollback")
+        update_config(extra)
     elif args.command == "reboot":
         remote(c, "sudo systemctl reboot")
     elif args.command == "start":
@@ -2233,7 +2168,7 @@ def main():
         public = subprocess.check_output(["gpg", "--export"])
         run(ssh_args(c) + ["gpg --no-autostart --import"], input=public.decode("latin1"), encoding="latin1")
     elif args.command == "gpu-check":
-        remote(c, "nixvm-gpu-check")
+        remote(c, "ubuntu-vm-gpu-check")
     elif args.command == "update-config":
         update_config(extra)
     elif args.command == "update-dotfiles":
@@ -2242,7 +2177,7 @@ def main():
         copy_host_cas(extra)
     elif args.command == "token-check":
         print("Checking PIV through the selected PC/SC socket; protocol mismatch errors require compatible pcsc-lite versions.")
-        remote(c, "nixvm-piv --list-slots")
+        remote(c, "ubuntu-vm-piv --list-slots")
 
 
 if __name__ == "__main__":

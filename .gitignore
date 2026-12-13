@@ -12,5 +12,3 @@ nixvm_test_ed25519.pub
 result
 result-*
 __pycache__/
-nix/machines/current.json
-nix/machines/mitmproxy-ca.pem

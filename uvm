@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""User-facing commands for the local NixOS VM workflow."""
+"""User-facing commands for the Ubuntu development VM workflow."""
 
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,16 +17,16 @@ import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 INFRA = ROOT / "infrastructure"
-INTERNAL = ROOT / "scripts" / "nixvm.py"
+INTERNAL = ROOT / "scripts" / "ubuntu_vm.py"
 
 
 def usage():
-    print("""Usage: nixvm [-n|--name VM] <command> [options]
+    print("""Usage: uvm [-n|--name VM] <command> [options]
 
 VM lifecycle:
   up | apply [tofu options]  Prepare host services/firewall, apply VM, activate config, test firewall
   keygen                     Generate the host SSH key used by `up`
-  u [tofu options]           Apply infrastructure, then activate host NixOS config
+  u [tofu options]           Apply infrastructure, then configure the Ubuntu guest
   init [tofu options]        Initialize OpenTofu
   plan [tofu options]        Run tofu plan
   destroy [tofu options]     Destroy VM, clear its SSH host key; retain host NFS exports
@@ -36,8 +36,9 @@ VM lifecycle:
   ssh [guest command...]     Open a guest shell or run a guest command
   spice [viewer options...]  Open the SPICE console with automatic guest resizing
   ip                         Print the VM's current IPv4 address
-  rebuild | rollback         Rebuild or roll back the guest system
-  update-config              Activate this host checkout's NixOS config in the guest
+  rebuild                    Reapply the selected Ubuntu guest settings
+  update-config              Apply current guest settings in the Ubuntu VM
+  update-dotfiles            Sync the configured host dotfiles into the Ubuntu VM
   copy-cas                   Copy host custom CA certificates into the guest trust store
   reboot | password          Reboot the guest or change its password
   reprovision [tofu options] Retry OpenTofu bootstrap
@@ -49,11 +50,10 @@ Host setup:
   mitm open | o              Open mitmweb and log in automatically
   mitm cleanup               Stop and remove the host mitmproxy setup
   image remove              Remove this VM's image and workstation build cache
-  cache clean [--delete-old] Collect garbage from the host Nix store
   firewall-test [var options] Check the managed firewall network and policy
 
-VM name defaults to nixvm. The matching infrastructure/<name>.tfvars file is
-used when it exists. Pass -var-file=PATH or set NIXVM_VAR_FILE to choose another.""")
+VM name defaults to uvm. The matching infrastructure/<name>.tfvars file is
+used when it exists. Pass -var-file=PATH or set UBUNTUVM_VAR_FILE to choose another.""")
 
 
 def run(command, *, env=None, capture=False):
@@ -120,7 +120,7 @@ def valid_vm_name(name):
 
 
 def extract_name(arguments):
-    name = "nixvm"
+    name = "uvm"
     remaining = []
     index = 0
     while index < len(arguments):
@@ -136,7 +136,10 @@ def extract_name(arguments):
         else:
             remaining.append(arg)
             index += 1
-    return valid_vm_name(name), remaining
+    name = valid_vm_name(name)
+    if name == "nixvm":
+        raise ValueError("The existing nixvm instance is protected; choose a different profile for Ubuntu.")
+    return name, remaining
 
 
 def ensure_workspace(name):
@@ -151,10 +154,10 @@ def ensure_workspace(name):
         args.append(name)
         run(args, env=env)
     os.environ["TF_WORKSPACE"] = name
-    os.environ["NIXVM_PROFILE"] = name
+    os.environ["UBUNTUVM_PROFILE"] = name
 
 
-def split_arguments(arguments, name="nixvm"):
+def split_arguments(arguments, name="uvm"):
     """Separate OpenTofu variable flags from operation-specific flags."""
     variables = []
     operation = []
@@ -186,7 +189,7 @@ def split_arguments(arguments, name="nixvm"):
             index += 1
 
     if not explicit_file:
-        configured = os.environ.get("NIXVM_VAR_FILE")
+        configured = os.environ.get("UBUNTUVM_VAR_FILE")
         default = resolve_var_file(configured) if configured else INFRA / f"{name}.tfvars"
         if default.is_file():
             variables.insert(0, f"-var-file={default}")
@@ -198,9 +201,9 @@ def ensure_ssh_key(name):
     """Create or reuse the profile's dedicated host keypair."""
     ssh_keygen = shutil.which("ssh-keygen")
     if ssh_keygen is None:
-        raise ValueError("ssh-keygen was not found in PATH; install OpenSSH and rerun nixvm up")
+        raise ValueError("ssh-keygen was not found in PATH; install OpenSSH and rerun uvm up")
 
-    key_directory = Path.home() / ".ssh" / "nixvm"
+    key_directory = Path(os.environ.get("UBUNTUVM_SSH_KEY_DIR", Path.home() / ".ssh" / "ubuntu-vm")).expanduser()
     key_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     key_directory.chmod(0o700)
     identity = key_directory / f"{name}_ed25519"
@@ -208,11 +211,11 @@ def ensure_ssh_key(name):
 
     if identity.exists() != public_file.exists():
         raise ValueError(
-            f"Incomplete nixvm SSH keypair at {identity}; restore both files or move the remaining file aside"
+            f"Incomplete uvm SSH keypair at {identity}; restore both files or move the remaining file aside"
         )
     if not identity.exists():
         subprocess.run([
-            ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-C", f"nixvm:{name}", "-f", str(identity)
+            ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-C", f"ubuntu-vm:{name}", "-f", str(identity)
         ], check=True)
         print(f"Generated SSH key for {name}: {identity}")
 
@@ -249,16 +252,16 @@ def configured_ssh_settings(variables, public_key):
     if result.returncode:
         detail = result.stderr.strip()
         raise RuntimeError(
-            "Could not resolve SSH settings for nixvm up" + (f":\n{detail}" if detail else "")
+            "Could not resolve SSH settings for uvm up" + (f":\n{detail}" if detail else "")
         )
     try:
         settings = json.loads(result.stdout.strip())
         if isinstance(settings, str):
             settings = json.loads(settings)
     except json.JSONDecodeError as error:
-        raise RuntimeError("OpenTofu returned invalid SSH settings for nixvm up") from error
+        raise RuntimeError("OpenTofu returned invalid SSH settings for uvm up") from error
     if not isinstance(settings, dict) or not isinstance(settings.get("keys"), list):
-        raise RuntimeError("OpenTofu returned invalid SSH settings for nixvm up")
+        raise RuntimeError("OpenTofu returned invalid SSH settings for uvm up")
     return settings
 
 
@@ -287,7 +290,7 @@ def persist_generated_public_key(variables, name, public_key):
     if variable_files:
         var_file = Path(variable_files[-1])
     else:
-        configured = os.environ.get("NIXVM_VAR_FILE")
+        configured = os.environ.get("UBUNTUVM_VAR_FILE")
         var_file = resolve_var_file(configured) if configured else INFRA / f"{name}.tfvars"
 
     if not var_file.is_file():
@@ -373,19 +376,19 @@ def desktop_exec_arg(value):
 
 def install_spice_shortcut(vm_name):
     # Use the viewer directly so the launcher does not depend on GNOME inheriting
-    # the interactive shell's PATH for nixvm's OpenTofu lookup.
+    # the interactive shell's PATH for ubuntu-vm's OpenTofu lookup.
     viewer = shutil.which("virt-viewer") or "virt-viewer"
     entry = "\n".join([
         "[Desktop Entry]",
         "Type=Application",
-        f"Name=NixVM SPICE ({vm_name})",
-        "Comment=Open the NixVM console with automatic resolution resizing",
+        f"Name=UbuntuVM SPICE ({vm_name})",
+        "Comment=Open the UbuntuVM console with automatic resolution resizing",
         f"Exec=env GDK_BACKEND=x11 GDK_SCALE=1 {desktop_exec_arg(viewer)} --auto-resize=always -c qemu:///system --domain-name {desktop_exec_arg(vm_name)}",
         f"TryExec={viewer}",
         "Icon=computer",
         "Terminal=false",
         "Categories=Utility;",
-        f"Keywords=nixvm-spice;{vm_name};spice;virt-viewer;console;",
+        f"Keywords=ubuntu-vm-spice;{vm_name};spice;virt-viewer;console;",
         "StartupWMClass=virt-viewer",
         "StartupNotify=true",
         "",
@@ -399,7 +402,7 @@ def install_spice_shortcut(vm_name):
     for data_home in data_homes:
         applications = data_home / "applications"
         applications.mkdir(parents=True, exist_ok=True)
-        launcher = applications / f"nixvm-spice-{vm_name}.desktop"
+        launcher = applications / f"ubuntu-vm-spice-{vm_name}.desktop"
         if not launcher.exists() or launcher.read_text(encoding="utf-8") != entry:
             launcher.write_text(entry, encoding="utf-8")
         launcher.chmod(0o644)
@@ -417,7 +420,7 @@ def install_spice_shortcut(vm_name):
             desktop_path = Path(result.stdout.strip()).expanduser()
     desktop = desktop_path
     if desktop.is_dir():
-        shortcut = desktop / f"nixvm-spice-{vm_name}.desktop"
+        shortcut = desktop / f"ubuntu-vm-spice-{vm_name}.desktop"
         if not shortcut.exists() or shortcut.read_text(encoding="utf-8") != entry:
             shortcut.write_text(entry, encoding="utf-8")
         shortcut.chmod(0o755)
@@ -442,26 +445,27 @@ def main(arguments):
         return 0
     command, *extra = arguments
     commands = {"up", "apply", "u", "init", "plan", "destroy", "preflight", "firewall-test", "keygen",
-                "nfs", "mitm", "image", "cache", "reprovision", "ssh", "ip", "start", "s", "stop", "rebuild",
-                "rollback", "reboot", "password", "forward", "usb-attach", "usb-detach",
-                "gpu-check", "token-check", "import-public-keys", "update-config", "copy-cas", "spice"}
+                "nfs", "mitm", "image", "reprovision", "ssh", "ip", "start", "s", "stop", "rebuild",
+                "reboot", "password", "forward", "usb-attach", "usb-detach",
+                "gpu-check", "token-check", "import-public-keys", "update-config", "update-dotfiles", "copy-cas", "spice"}
     if command not in commands:
-        raise ValueError(f"Unknown command: {command}. Run 'nixvm help' for usage.")
+        raise ValueError(f"Unknown command: {command}. Run 'uvm help' for usage.")
     profile = name
     os.environ["TF_WORKSPACE"] = profile
-    os.environ["NIXVM_PROFILE"] = profile
+    os.environ["UBUNTUVM_PROFILE"] = profile
     if command == "init":
         pass
-    elif command not in {"mitm", "cache", "keygen"}:
+    elif command not in {"mitm", "keygen"}:
         ensure_workspace(profile)
     if command == "keygen":
         if extra:
-            raise ValueError("nixvm keygen accepts no options")
+            raise ValueError("uvm keygen accepts no options")
         identity, _ = ensure_ssh_key(profile)
         print(f"SSH identity for {profile}: {identity}")
     elif command in ("up", "apply", "u"):
         variables, operation = split_arguments(extra, profile)
         variables = up_ssh_variables(variables, profile)
+        internal("install-host-dependencies")
         internal("setup-host-nfs", variables)
         internal("check-host-nfs", variables)
         internal("define-network-filter", variables)
@@ -494,69 +498,56 @@ def main(arguments):
         vm_name = current_vm_name()
         tofu("destroy", [*variables, *operation])
         if vm_name:
-            # Keep .build/<profile> and its Nix closure for reuse if recreated.
+            # Keep the downloaded Ubuntu base image for later profile recreation.
             (ROOT / ".runtime" / vm_name / "known_hosts").unlink(missing_ok=True)
             internal("cleanup-network-filter-refresh", ["--name", vm_name])
             internal("cleanup-hostname", ["--name", vm_name])
     elif command == "preflight":
         variables, operation = split_arguments(extra, profile)
         if operation:
-            raise ValueError("nixvm preflight accepts only -var-file and -var options")
+            raise ValueError("uvm preflight accepts only -var-file and -var options")
+        internal("install-host-dependencies")
         internal("preflight", variables)
     elif command == "firewall-test":
         variables, operation = split_arguments(extra, profile)
         if operation:
-            raise ValueError("nixvm firewall-test accepts only -var-file and -var options")
+            raise ValueError("uvm firewall-test accepts only -var-file and -var options")
         firewall_tests(variables)
     elif command == "nfs":
         if not extra or extra[0] not in ("setup", "cleanup"):
-            raise ValueError("Use 'nixvm nfs setup' or 'nixvm nfs cleanup'")
+            raise ValueError("Use 'uvm nfs setup' or 'uvm nfs cleanup'")
         action, *options = extra
         variables, operation = split_arguments(options, profile)
         if operation:
-            raise ValueError("nixvm nfs accepts only -var-file and -var options")
+            raise ValueError("uvm nfs accepts only -var-file and -var options")
         if action == "cleanup":
             if any("host_nfs_exports=" in arg for arg in variables):
-                raise ValueError("Do not override host_nfs_exports when using 'nixvm nfs cleanup'")
+                raise ValueError("Do not override host_nfs_exports when using 'uvm nfs cleanup'")
             variables.append("-var=host_nfs_exports=[]")
         internal("setup-host-nfs", variables)
     elif command == "image":
         if len(extra) != 1 or extra[0] != "remove":
-            raise ValueError("Use 'nixvm [-n NAME] image remove'")
+            raise ValueError("Use 'uvm [-n NAME] image remove'")
         internal("remove-image", ["--name", profile])
-    elif command == "cache":
-        if not extra or extra[0] != "clean" or len(extra) > 2:
-            raise ValueError("Use 'nixvm cache clean [--delete-old]'")
-        if len(extra) == 2 and extra[1] != "--delete-old":
-            raise ValueError("The only supported option for 'nixvm cache clean' is --delete-old")
-        collector = shutil.which("nix-collect-garbage")
-        if collector is None:
-            raise ValueError(
-                "nix-collect-garbage was not found in your PATH; make sure the Nix profile is loaded"
-            )
-        command_args = ["sudo", collector]
-        if len(extra) == 2:
-            command_args.append("--delete-old")
-        run(command_args)
     elif command == "mitm":
         if not extra or extra[0] not in ("password", "open", "o", "cleanup"):
-            raise ValueError("Use 'nixvm mitm password', 'nixvm mitm open' (or 'o'), or 'nixvm mitm cleanup'")
+            raise ValueError("Use 'uvm mitm password', 'uvm mitm open' (or 'o'), or 'uvm mitm cleanup'")
         action = "open" if extra[0] == "o" else extra[0]
         if action == "cleanup":
             if len(extra) != 1:
-                raise ValueError("nixvm mitm cleanup accepts no options")
+                raise ValueError("uvm mitm cleanup accepts no options")
             internal("cleanup-host-mitmproxy", ["--name", profile])
             return 0
         if action == "open" and len(extra) != 1:
-            raise ValueError("nixvm mitm open accepts no options")
+            raise ValueError("uvm mitm open accepts no options")
         _, operation = split_arguments(extra[1:], profile) if action == "password" else ([], [])
         if operation:
-            raise ValueError("nixvm mitm password accepts only -var-file and -var options")
-        password_file = (Path.home() / ".local" / "share" / "nixvm" / "shared"
+            raise ValueError("uvm mitm password accepts only -var-file and -var options")
+        password_file = (Path.home() / ".local" / "share" / "ubuntu-vm" / "shared"
                          / "mitmproxy" / "web_password")
         if not password_file.is_file():
             raise FileNotFoundError(
-                f"mitmweb password not found at {password_file}; enable mitmproxy and run 'nixvm up' first"
+                f"mitmweb password not found at {password_file}; enable mitmproxy and run 'uvm up' first"
             )
         password = password_file.read_text(encoding="utf-8").strip()
         if action == "password":
@@ -566,6 +557,7 @@ def main(arguments):
     elif command == "reprovision":
         variables, operation = split_arguments(extra, profile)
         variables = up_ssh_variables(variables, profile)
+        internal("install-host-dependencies")
         internal("setup-host-nfs", variables)
         internal("check-host-nfs", variables)
         internal("define-network-filter", variables)
@@ -580,19 +572,24 @@ def main(arguments):
     elif command == "update-config":
         variables, operation = split_arguments(extra, profile)
         if operation:
-            raise ValueError("nixvm update-config accepts only -var-file and -var options")
+            raise ValueError("uvm update-config accepts only -var-file and -var options")
         internal("update-config", variables)
+    elif command == "update-dotfiles":
+        variables, operation = split_arguments(extra, profile)
+        if operation:
+            raise ValueError("uvm update-dotfiles accepts only -var-file and -var options")
+        internal("update-dotfiles", variables)
     elif command == "copy-cas":
         variables, operation = split_arguments(extra, profile)
         if operation:
-            raise ValueError("nixvm copy-cas accepts only -var-file and -var options")
+            raise ValueError("uvm copy-cas accepts only -var-file and -var options")
         internal("copy-host-cas", variables)
-    elif command in {"ssh", "ip", "start", "s", "stop", "rebuild", "rollback", "reboot",
+    elif command in {"ssh", "ip", "start", "s", "stop", "rebuild", "reboot",
                      "password", "forward", "usb-attach", "usb-detach", "gpu-check",
                      "token-check", "import-public-keys", "spice"}:
         internal("start" if command == "s" else command, extra)
     else:
-        raise ValueError(f"Unknown command: {command}. Run 'nixvm help' for usage.")
+        raise ValueError(f"Unknown command: {command}. Run 'uvm help' for usage.")
     return 0
 
 

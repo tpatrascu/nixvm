@@ -1,4 +1,4 @@
-# The filename stem (`nixvm`) becomes the VM name, guest hostname, and state workspace.
+# The filename stem (`uvm`) becomes the VM name, guest hostname, and state workspace.
 vcpu       = 4
 memory_mib = 8192 # MiB
 disk_gib   = 80   # GiB
@@ -46,10 +46,10 @@ dotfiles_path   = "~/.dotfiles"
 # }
 
 # The firewall test subnet is managed on the VM's NAT bridge and removed by
-# `nixvm destroy`. Choose a non-overlapping IPv4 subnet whose gateway remains
+# `uvm destroy`. Choose a non-overlapping IPv4 subnet whose gateway remains
 # covered by internal_network_deny.
-# firewall_test_network_cidr = "192.168.123.0/24"
-# vm_network_cidr = "192.168.124.0/24"
+# firewall_test_network_cidr = "192.168.126.0/24"
+# vm_network_cidr = "192.168.125.0/24"
 # Guest-initiated access to the standard internal CIDRs is denied by default.
 # Leave internal_network_deny unset to keep those defaults. If overriding that
 # list, include any standard CIDRs you still want denied.
@@ -67,7 +67,7 @@ dotfiles_path   = "~/.dotfiles"
 #   mountpoint = "/mnt/host-dev"
 # }]
 # Host paths mounted by the guest over NFS. The setup command creates the host
-# export entries and installs the NFS server package if needed. `./nixvm up`
+# export entries and installs the NFS server package if needed. `./uvm up`
 # runs this setup after confirmation.
 # Make sure you allow port 2049 in "host_access".
 # host_nfs_exports = [{
@@ -81,8 +81,8 @@ dotfiles_path   = "~/.dotfiles"
 # Override these IDs for your host; find them with `id -u` and `id libvirt-qemu`.
 # storage_owner_uid = 1000
 # disk_permissions = { gid = 64055 }
-# vm_storage_pool_name = "nixvm-user"
-# vm_storage_pool_path = "/var/lib/libvirt/images/nixvm-user"
+# vm_storage_pool_name = "uvm-user"
+# vm_storage_pool_path = "/var/lib/libvirt/images/uvm-user"
 
 # Defaults for Ubuntu's ovmf package. Override for another distribution.
 # uefi = {
@@ -107,9 +107,9 @@ guest = {
 
 # Development toolchains and applications are disabled by default; opt into
 # only the ones this VM needs. Platform-unavailable applications are skipped.
-# toolchains = { python = true, node = true, llvm = true, rust = true, jdk = true, garmin = true, tcc = true }
-# Additional Nixpkgs package attribute paths, including nested paths.
-# additional_nix_pkgs = ["ripgrep", "fd", "python3Packages.pip"]
+# toolchains = { python = true, node = true, llvm = true, rust = true, jdk = true, garmin = true }
+# Additional Ubuntu APT packages.
+# additional_packages = ["ripgrep", "fd-find", "python3-pip"]
 # apps = {
 #   editors      = { zed = true, vscode = true }
 #   terminals    = { kitty = true, ghostty = true }
@@ -120,4 +120,3 @@ guest = {
 # default_terminal = "kitty" # or "ghostty"; selecting it enables and pins it
 # default_shell    = "zsh" # or "bash"
 # default_browser  = "firefox" # or "chromium"; selecting it enables and pins it
-# default_coding_agent = "none" # or "omp", "codex", "chatgpt", "claudeCode", "opencode", "antigravity"; enables and pins the selected agent

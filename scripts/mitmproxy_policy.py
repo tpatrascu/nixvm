@@ -1,4 +1,4 @@
-"""mitmproxy addon used by the host-side nixvm Podman container."""
+"""mitmproxy addon used by the host-side ubuntu-vm Podman container."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ import socket
 from mitmproxy import ctx, http
 
 
-class NixvmPolicy:
+class UbuntuVMPolicy:
     def __init__(self):
-        policy_path = os.environ.get("NIXVM_MITMPROXY_POLICY", "/etc/mitmproxy/policy.json")
+        policy_path = os.environ.get("UBUNTUVM_MITMPROXY_POLICY", "/etc/mitmproxy/policy.json")
         with open(policy_path, encoding="utf-8") as source:
             policy = json.load(source)
         self.blocked_domains = self.compile_domain_patterns(policy.get("blocked_domains", []))
@@ -208,7 +208,7 @@ class NixvmPolicy:
 
         host, port = data.server.address
         if self.domain_is_blocked(host):
-            data.server.error = f"blocked by nixvm hostname policy: {host}"
+            data.server.error = f"blocked by ubuntu-vm hostname policy: {host}"
             ctx.log.warn(data.server.error)
             return
 
@@ -238,7 +238,7 @@ class NixvmPolicy:
         authorization = self.server_authorizations.get(data.context.server.id)
         reason = None
         if sni and self.domain_is_blocked(sni):
-            reason = f"blocked by nixvm hostname policy: {self.normalize_domain(sni)}"
+            reason = f"blocked by ubuntu-vm hostname policy: {self.normalize_domain(sni)}"
         elif authorization and self.address_is_denied(authorization["ip"]):
             normalized_sni = self.normalize_domain(sni) if sni else None
             if normalized_sni != authorization["hostname"]:
@@ -270,7 +270,7 @@ class NixvmPolicy:
         host = flow.request.host
         if self.domain_is_blocked(host):
             flow.response = http.Response.make(
-                403, b"Blocked by nixvm hostname policy.\n",
+                403, b"Blocked by ubuntu-vm hostname policy.\n",
                 {"content-type": "text/plain; charset=utf-8"},
             )
 
@@ -278,7 +278,7 @@ class NixvmPolicy:
         host = self.normalize_domain(flow.request.host)
         reason = None
         if self.domain_is_blocked(host):
-            reason = f"blocked by nixvm hostname policy: {host}"
+            reason = f"blocked by ubuntu-vm hostname policy: {host}"
         else:
             sni = getattr(flow.client_conn, "sni", None)
             authorization = self.server_authorizations.get(flow.server_conn.id)
@@ -324,9 +324,9 @@ class NixvmPolicy:
         if reason:
             ctx.log.warn(f"Blocked proxy request: {reason}")
             flow.response = http.Response.make(
-                403, b"Blocked by nixvm destination policy.\n",
+                403, b"Blocked by ubuntu-vm destination policy.\n",
                 {"content-type": "text/plain; charset=utf-8"},
             )
 
 
-addons = [NixvmPolicy()]
+addons = [UbuntuVMPolicy()]

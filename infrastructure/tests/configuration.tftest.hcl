@@ -7,11 +7,11 @@ variables {
 run "default_vm" {
   command = plan
   assert {
-    condition     = libvirt_pool.vm.target.path == "/var/lib/libvirt/images/nixvm-user" && libvirt_pool.vm.target.permissions.owner == "1000" && libvirt_pool.vm.target.permissions.group == "64055" && libvirt_pool.vm.target.permissions.mode == "0770"
+    condition     = libvirt_pool.vm.target.path == "/var/lib/libvirt/images/uvm-user" && libvirt_pool.vm.target.permissions.owner == "1000" && libvirt_pool.vm.target.permissions.group == "64055" && libvirt_pool.vm.target.permissions.mode == "0770"
     error_message = "The dedicated pool must be user-owned and accessible to the host QEMU group."
   }
   assert {
-    condition     = libvirt_volume.user_root.pool == "nixvm-user" && libvirt_volume.user_root.target.permissions.owner == "1000" && libvirt_volume.user_root.target.permissions.group == "64055" && libvirt_volume.user_root.target.permissions.mode == "0660" && libvirt_domain.vm.devices.disks[0].source.file.file == libvirt_volume.user_root.path
+    condition     = libvirt_volume.user_root.pool == "uvm-user" && libvirt_volume.user_root.target.permissions.owner == "1000" && libvirt_volume.user_root.target.permissions.group == "64055" && libvirt_volume.user_root.target.permissions.mode == "0660" && libvirt_domain.vm.devices.disks[0].source.file.file == libvirt_volume.user_root.path
     error_message = "The VM disk must use the dedicated pool, be accessible to QEMU, and appear as a file path for AppArmor."
   }
   assert {
@@ -35,12 +35,12 @@ run "default_vm" {
     error_message = "VM start/stop cycles must not retrigger bootstrap; key it on the stable domain UUID."
   }
   assert {
-    condition     = output.guest_configuration.repoPath == "/home/gigid/nixvm"
+    condition     = output.guest_configuration.repoPath == "/home/gigid/uvm"
     error_message = "The editable guest checkout must be on the guest disk."
   }
   assert {
-    condition     = output.connection.mac == "52:54:00:dc:10:01"
-    error_message = "The existing nixvm profile must retain its current MAC address."
+    condition     = output.connection.mac == "52:54:00:dc:11:01"
+    error_message = "The default Ubuntu profile must use its dedicated MAC address."
   }
 }
 
@@ -58,11 +58,11 @@ run "tfvars_named_profile" {
     error_message = "The guest checkout and disk names must be scoped to the VM profile."
   }
   assert {
-    condition     = output.vm_network.name == "nixvm-workvm-nat" && output.firewall_test_network.name == "workvm-firewall-test-subnet"
+    condition     = output.vm_network.name == "ubuntu-vm-workvm-nat" && output.firewall_test_network.name == "workvm-firewall-test-subnet"
     error_message = "Both VM networks must be scoped to the VM profile."
   }
   assert {
-    condition     = output.connection.mac != "52:54:00:dc:10:01" && startswith(output.connection.mac, "52:54:00:")
+    condition     = output.connection.mac != "52:54:00:dc:11:01" && startswith(output.connection.mac, "52:54:00:")
     error_message = "Named profiles must receive a stable profile-specific QEMU MAC address."
   }
 }
@@ -77,7 +77,7 @@ run "multiple_ssh_keys" {
   }
   assert {
     condition     = length(output.guest_configuration.sshPublicKeys) == 2 && output.guest_configuration.sshPublicKeys[0] == var.ssh_public_keys[0] && output.guest_configuration.sshPublicKeys[1] == var.ssh_public_keys[1]
-    error_message = "All supplied public keys must reach the NixOS guest configuration."
+    error_message = "All supplied public keys must reach the Ubuntu guest configuration."
   }
 }
 
