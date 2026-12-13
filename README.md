@@ -1,6 +1,6 @@
 # Ubuntu development VM
 
-This project creates an Ubuntu GNOME development workstation on local libvirt. OpenTofu manages each VM in its own workspace, disk, NAT network, firewall, SSH runtime directory, and SPICE launcher. The existing `nixvm` guest is a separate legacy instance and is not changed by the default Ubuntu profile.
+This project creates Ubuntu GNOME development workstations on local libvirt. OpenTofu manages each VM in its own workspace, disk, NAT network, firewall, SSH runtime directory, and SPICE launcher.
 
 ## Host requirements
 
@@ -39,11 +39,7 @@ cp -n infrastructure/uvm.tfvars.example infrastructure/uvm.tfvars
 
 The default profile is `uvm`. It uses workspace `uvm`, domain `uvm`, its own disk and network (`192.168.125.0/24` by default), and its own SSH/runtime files. A separate firewall-test subnet is also created. The name selector and per-profile variable files support additional Ubuntu VMs, for example `./uvm -n workvm up`.
 
-The existing `nixvm` profile is protected by the CLI and cannot be selected for Ubuntu operations. Its running libvirt domain, disk, network, and OpenTofu state are left in place. Do not select or apply its old workspace directly while using this repository: this project no longer contains its former guest configuration.
-
 `up` creates/reuses an Ed25519 host SSH key, validates host settings, prepares requested host NFS and proxy services, builds a new Ubuntu cloud-image disk, creates the VM, waits for SSH, copies the repository and dotfiles, applies Ubuntu settings, and checks the managed network filter. The Ubuntu 26.04 LTS base image is downloaded from Canonical's released cloud-image channel and checked against its published SHA256 list. First provisioning updates all installed packages inside the VM before installing the configured software.
-
-The OpenTofu profile must remain separate from any existing workspace. The default profile and network values deliberately differ from the legacy `nixvm` profile. A new profile creates a new VM; it does not convert or reuse the old root disk.
 
 ## Guest settings
 

@@ -44,10 +44,6 @@ class ProfileSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VM names must be lowercase"):
             ubuntu_vm_wrapper.valid_vm_name("Work VM")
 
-    def test_existing_vm_name_is_protected(self):
-        with self.assertRaisesRegex(ValueError, "existing nixvm instance is protected"):
-            ubuntu_vm_wrapper.extract_name(["up", "-n", "nixvm"])
-
     def test_existing_profile_workspace_is_selected(self):
         with patch.dict(os.environ, {"TF_WORKSPACE": "default", "UBUNTUVM_PROFILE": "default"}), \
              patch.object(ubuntu_vm_wrapper, "run", return_value=SimpleNamespace(stdout="  default\n* workvm\n")) as run:

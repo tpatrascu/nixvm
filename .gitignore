@@ -7,8 +7,6 @@
 !*.tfvars.example
 .build/
 .runtime/
-nixvm_test_ed25519
-nixvm_test_ed25519.pub
 result
 result-*
 __pycache__/

@@ -137,8 +137,6 @@ def extract_name(arguments):
             remaining.append(arg)
             index += 1
     name = valid_vm_name(name)
-    if name == "nixvm":
-        raise ValueError("The existing nixvm instance is protected; choose a different profile for Ubuntu.")
     return name, remaining
 
 

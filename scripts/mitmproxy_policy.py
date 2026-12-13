@@ -194,11 +194,11 @@ class UbuntuVMPolicy:
                 return None, f"destination resolves to denied internal address {parsed}"
             addresses.append(parsed.compressed)
 
-        # Prefer IPv4 when available for compatibility with user-mode container
-        # networking; every resolved address has already passed the deny check.
-        # Keep IPv6 when it is the only address returned.
+        # The proxy shares the host network namespace, so prefer IPv6 when
+        # available. Keep IPv4 as a fallback for hosts without an IPv6 address.
+        # Every resolved address has already passed the deny check.
         chosen = next((address for address in addresses
-                       if ipaddress.ip_address(address).version == 4), addresses[0])
+                       if ipaddress.ip_address(address).version == 6), addresses[0])
         return chosen, None
 
     def server_connect(self, data):

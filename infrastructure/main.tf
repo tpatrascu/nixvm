@@ -180,12 +180,6 @@ locals {
 
 resource "terraform_data" "preflight" {
   triggers_replace = [var.libvirt_uri, local.vm_network_name, jsonencode(var.gpu)]
-  lifecycle {
-    precondition {
-      condition     = terraform.workspace != "nixvm" && var.name != "nixvm"
-      error_message = "The existing nixvm workspace and guest are protected. Use a distinct Ubuntu profile and workspace."
-    }
-  }
   provisioner "local-exec" {
     command = "python3 \"$UBUNTUVM_ROOT/scripts/ubuntu_vm.py\" preflight"
     environment = {
