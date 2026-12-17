@@ -69,7 +69,7 @@ The mitmweb interface is available on host loopback at [http://127.0.0.1:8081](h
 
 ## Desktop, GPU, and YubiKey
 
-GNOME uses the selected login shell and default applications, DuckDuckGo search, night light, dark appearance, custom keyboard options, and application favorites. All coding agents are enabled for installation by default. Configure `default_coding_agents` to choose and order panel pins; it defaults to ChatGPT and Antigravity. An agent is pinned only when it is also enabled in `apps.coding_agents`. Firefox and Chromium receive managed search/proxy settings when enabled. Optional desktop packages include Kitty, Ghostty, Zed, VS Code, and the selected coding agents.
+GNOME uses the selected login shell and default applications, DuckDuckGo search, night light, dark appearance, custom keyboard options, and application favorites. All coding agents are enabled for installation by default. Configure `default_coding_agents` to choose and order panel pins; it defaults to ChatGPT and Antigravity. An agent is pinned only when it is also enabled in `apps.coding_agents`. Firefox and Chromium receive managed search/proxy settings when enabled. Optional desktop packages include Kitty, Ghostty, Zed, VS Code, and the selected coding agents. Antigravity setup resolves Google's current Linux x64 download; run `update-antigravity` inside the VM to check for and install the latest release.
 
 Set `gpu.enabled = true` and provide every isolated PCI function in `gpu.pci_functions` to enable passthrough. When configured, Ubuntu installs an NVIDIA driver and GPU diagnostic tools. Sunshine is installed when streaming is enabled; configure its host address, encoder, and autologin options in `streaming`. See [GPU setup](docs/gpu.md).
 

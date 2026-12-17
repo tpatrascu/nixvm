@@ -194,12 +194,49 @@ class UbuntuVMPolicy:
                 return None, f"destination resolves to denied internal address {parsed}"
             addresses.append(parsed.compressed)
 
-        # The proxy shares the host network namespace, so prefer IPv6 when
-        # available. Keep IPv4 as a fallback for hosts without an IPv6 address.
-        # Every resolved address has already passed the deny check.
-        chosen = next((address for address in addresses
-                       if ipaddress.ip_address(address).version == 6), addresses[0])
+        # A default IPv6 route does not guarantee that each advertised IPv6
+        # destination is reachable. Some Ubuntu archive AAAA records time out
+        # from this host while the same host's IPv4 records respond immediately.
+        # Prefer IPv4 when available, and retain IPv6 for IPv6-only destinations.
+        routed_versions = [version for version in (4, 6)
+                           if self.host_has_default_route(version)]
+        chosen = next(
+            (address for version in routed_versions for address in addresses
+             if ipaddress.ip_address(address).version == version),
+            addresses[0],
+        )
         return chosen, None
+
+    @staticmethod
+    def host_has_default_route(version: int) -> bool:
+        """Check whether the shared host network namespace routes a family."""
+        route_file = "/proc/net/route" if version == 4 else "/proc/net/ipv6_route"
+        try:
+            lines = Path(route_file).read_text(encoding="ascii").splitlines()
+        except OSError:
+            return False
+
+        if version == 4:
+            for line in lines[1:]:
+                fields = line.split()
+                if len(fields) >= 8 and fields[1] == "00000000" and fields[7] == "00000000":
+                    try:
+                        if int(fields[3], 16) & 1:
+                            return True
+                    except ValueError:
+                        continue
+            return False
+
+        for line in lines:
+            fields = line.split()
+            if len(fields) < 9 or fields[0] != "0" * 32 or fields[1] != "00":
+                continue
+            try:
+                if int(fields[8], 16) & 1:
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def server_connect(self, data):
         if not data.server.address:

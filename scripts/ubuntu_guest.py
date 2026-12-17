@@ -5,9 +5,11 @@ from __future__ import annotations
 import base64
 import configparser
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 import platform
+import pwd
 from pathlib import Path
 import shutil
 import shlex
@@ -16,7 +18,7 @@ import sys
 import io
 import tarfile
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 import urllib.request
 import zipfile
 
@@ -121,6 +123,24 @@ def apt_full_upgrade():
         run(["apt-get", "clean"])
 
 
+def configure_ubuntu_repository_https():
+    """Use TLS for Ubuntu mirrors; plain HTTP stalls through the managed proxy."""
+    source_dir = Path("/etc/apt/sources.list.d")
+    replacements = {
+        "http://archive.ubuntu.com/ubuntu": "https://archive.ubuntu.com/ubuntu",
+        "http://security.ubuntu.com/ubuntu": "https://security.ubuntu.com/ubuntu",
+    }
+    for source in (*source_dir.glob("*.sources"), *source_dir.glob("*.list")):
+        contents = source.read_text()
+        updated = contents
+        for old, new in replacements.items():
+            updated = updated.replace(old, new)
+        if updated != contents:
+            mode = source.stat().st_mode & 0o777
+            source.write_text(updated)
+            source.chmod(mode)
+
+
 def configure_flatpak_remote(settings):
     remote_url = "https://dl.flathub.org/repo/flathub.flatpakrepo"
     run(["flatpak", "remote-add", "--if-not-exists", "--system", "flathub", remote_url])
@@ -182,6 +202,7 @@ def configure(settings):
     if proxy_enabled and proxy_ca.is_file():
         (target_ca / "mitmproxy-ca.crt").write_bytes(proxy_ca.read_bytes())
     run(["update-ca-certificates"])
+    configure_ubuntu_repository_https()
     os.environ.update({"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt", "CURL_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt", "GIT_SSL_CAINFO": "/etc/ssl/certs/ca-certificates.crt"})
     needs_node = bool(toolchains.get("node") or agents.get("codex") or agents.get("claudeCode") or agents.get("opencode"))
     firefox_enabled = browsers.get("firefox", True) or settings.get("defaultBrowser") == "firefox"
@@ -814,34 +835,66 @@ def install_downloaded_binary(url, destination, expected_base64):
 
 
 def install_antigravity(username, home):
-    url = "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-5902526466359296/linux-x64/Antigravity.tar.gz"
+    url = latest_antigravity_url()
     apt_install(["libgtk-3-0", "libnss3", "libasound2t64", "libgbm1", "libxkbcommon0", "libsecret-1-0", "libcups2t64", "libatk-bridge2.0-0", "libx11-6", "libxcomposite1", "libxdamage1", "libxrandr2", "libxfixes3", "libxcb1", "libxext6", "libcairo2", "libpango-1.0-0", "libfontconfig1", "libkrb5-3", "libunwind8", "libuuid1", "liblttng-ust1"])
     destination = home / ".local/share/antigravity"
-    destination.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    release = url.split("/")[-3]
+    release_file = destination / ".release-url"
+    if release_file.is_file() and release_file.read_text().strip() == url:
+        print(f"Antigravity is already current ({release}).")
+    else:
+        staging = Path(tempfile.mkdtemp(prefix="antigravity-update-", dir=destination.parent))
+        backup = destination.with_name(destination.name + ".previous")
+        try:
+            binary_candidates = [staging / "Antigravity-x64/Antigravity",
+                                 staging / "Antigravity-x64/antigravity",
+                                 staging / "Antigravity", staging / "antigravity"]
+            with urllib.request.urlopen(url, timeout=120) as response:
+                data = response.read()
+            if not data.startswith(b"\x1f\x8b"):
+                raise RuntimeError("Google Antigravity download is not a gzip archive")
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                root = staging.resolve()
+                for member in archive.getmembers():
+                    target = (staging / member.name).resolve()
+                    if root not in target.parents and target != root:
+                        raise RuntimeError("Unsafe path in Antigravity archive")
+                archive.extractall(staging)
+            binary = next((candidate for candidate in binary_candidates
+                           if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
+            if binary is None:
+                binary = next((candidate for name in ("Antigravity", "antigravity")
+                               for candidate in staging.rglob(name) if candidate.is_file()), None)
+            if binary is None:
+                raise RuntimeError("Google Antigravity archive does not contain its documented Antigravity executable")
+            (staging / ".release-url").write_text(url + "\n")
+            if backup.exists():
+                shutil.rmtree(backup)
+            if destination.exists():
+                destination.rename(backup)
+            try:
+                staging.rename(destination)
+            except Exception:
+                if backup.exists() and not destination.exists():
+                    backup.rename(destination)
+                raise
+            if backup.exists():
+                shutil.rmtree(backup)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+
     binary_candidates = [destination / "Antigravity-x64/Antigravity",
                          destination / "Antigravity-x64/antigravity",
                          destination / "Antigravity", destination / "antigravity"]
     binary = next((candidate for candidate in binary_candidates
                    if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
     if binary is None:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != base64.b64decode("iCzApTnHA6fFaK99V5dctm5Jd98ZhDqQsAWIKf62hmo=").hex():
-            raise RuntimeError("Google Antigravity archive failed its SHA256 check")
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-            root = destination.resolve()
-            for member in archive.getmembers():
-                target = (destination / member.name).resolve()
-                if root not in target.parents and target != root:
-                    raise RuntimeError("Unsafe path in Antigravity archive")
-            archive.extractall(destination)
-        binary = next((candidate for candidate in binary_candidates
-                       if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
-    if binary is None:
         binary = next((candidate for name in ("Antigravity", "antigravity")
                        for candidate in destination.rglob(name) if candidate.is_file()), None)
     if binary is None:
-        raise RuntimeError("Google Antigravity archive does not contain its documented Antigravity executable")
+        raise RuntimeError("Installed Antigravity archive does not contain its documented executable")
     sandbox = next((candidate for candidate in destination.rglob("chrome-sandbox") if candidate.is_file()),
                    destination / "Antigravity-x64/chrome-sandbox")
     if sandbox.is_file():
@@ -858,6 +911,55 @@ def install_antigravity(username, home):
     icon = destination / "Antigravity-x64/resources/app.asar.unpacked/icon.ico"
     write(home / ".local/share/applications/antigravity.desktop",
           f"[Desktop Entry]\nName=Antigravity\nExec={home / '.local/bin/antigravity'} %F\nIcon={icon}\nStartupWMClass=antigravity\nType=Application\nCategories=Development;IDE;\n")
+    install_antigravity_updater()
+
+
+class AntigravityDownloadLinks(HTMLParser):
+    """Collect download links from Google's official Antigravity download page."""
+
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href")
+            if href:
+                self.hrefs.append(href)
+
+
+def latest_antigravity_url():
+    page = "https://antigravity.google/download/"
+    request = urllib.request.Request(page, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        html = response.read().decode("utf-8")
+    links = AntigravityDownloadLinks()
+    links.feed(html)
+    for href in links.hrefs:
+        url = urljoin(page, href)
+        parts = urlsplit(url)
+        if (parts.scheme == "https" and parts.netloc == "storage.googleapis.com" and
+                parts.path.startswith("/antigravity-public/antigravity-hub/") and
+                "/linux-x64/Antigravity.tar.gz" in parts.path):
+            return url
+    raise RuntimeError("Google's Antigravity download page did not expose a Linux x64 tarball")
+
+
+def install_antigravity_updater():
+    library = Path("/usr/local/lib/ubuntu-vm")
+    library.mkdir(parents=True, exist_ok=True)
+    installed_script = library / "ubuntu_guest.py"
+    shutil.copyfile(Path(__file__), installed_script)
+    installed_script.chmod(0o755)
+    write("/usr/local/bin/update-antigravity",
+          "#!/bin/sh\nset -eu\nuser=${SUDO_USER:-${USER:-}}\nif [ -z \"$user\" ] || [ \"$user\" = root ]; then\n  echo 'Run this command from the Antigravity desktop user account.' >&2\n  exit 2\nfi\nexec sudo python3 /usr/local/lib/ubuntu-vm/ubuntu_guest.py update-antigravity \"$user\"\n", 0o755)
+
+
+def update_antigravity_for_user(username):
+    account = pwd.getpwnam(username)
+    if account.pw_uid == 0:
+        raise RuntimeError("Antigravity cannot be updated for root")
+    install_antigravity(username, Path(account.pw_dir))
 
 
 def install_gpu_check(encoder):
@@ -866,8 +968,13 @@ def install_gpu_check(encoder):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "update-antigravity":
+        if os.geteuid() != 0:
+            raise SystemExit("update-antigravity must run through sudo")
+        update_antigravity_for_user(sys.argv[2])
+        raise SystemExit(0)
     if len(sys.argv) != 2:
-        raise SystemExit("usage: ubuntu_guest.py SETTINGS.json")
+        raise SystemExit("usage: ubuntu_guest.py SETTINGS.json | update-antigravity USER")
     if os.geteuid() != 0:
         raise SystemExit("ubuntu_guest.py must run as root")
     configure(json.loads(Path(sys.argv[1]).read_text()))
