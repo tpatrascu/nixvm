@@ -257,9 +257,17 @@ def configured_ssh_settings(variables, public_key):
         if isinstance(settings, str):
             settings = json.loads(settings)
     except json.JSONDecodeError as error:
-        raise RuntimeError("OpenTofu returned invalid SSH settings for uvm up") from error
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(
+            "OpenTofu returned invalid SSH settings for uvm up"
+            + (f":\n{detail}" if detail else "")
+        ) from error
     if not isinstance(settings, dict) or not isinstance(settings.get("keys"), list):
-        raise RuntimeError("OpenTofu returned invalid SSH settings for uvm up")
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(
+            "OpenTofu returned invalid SSH settings for uvm up"
+            + (f":\n{detail}" if detail else "")
+        )
     return settings
 
 
