@@ -499,7 +499,7 @@ def configure_gnome_defaults(settings, username, home):
         "org/gnome/desktop/session": {"idle-delay": "uint32 0"},
         "org/gnome/shell": {
             "favorite-apps": "[" + ", ".join(repr(x) for x in favorites) + "]",
-            "enabled-extensions": "['ubuntu-appindicators@ubuntu.com', '" + dash_to_panel_uuid + "', 'system-monitor-panel@naimur', 'tiling-assistant@ubuntu.com']",
+            "enabled-extensions": "['ubuntu-appindicators@ubuntu.com', '" + dash_to_panel_uuid + "', 'system-monitor-panel@naimur', 'tiling-assistant@ubuntu.com', 'claude-usage@dvdstelt.github.io']",
             "disabled-extensions": "['ubuntu-dock@ubuntu.com']",
         },
         "org/gnome/shell/extensions/dash-to-panel": {
