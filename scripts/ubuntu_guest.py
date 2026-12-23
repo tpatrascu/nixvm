@@ -35,6 +35,8 @@ GNOME_EXTENSION_RELEASES = {
     "dash-to-panel@jderose9.github.com": (74, 75054),
     "system-monitor-panel@naimur": (9, 78624),
 }
+OXPROTO_NERD_FONT_VERSION = "3.5.1"
+OXPROTO_NERD_FONT_SHA256 = "8951412356611266734e2e9904173d437b804af1ffce4fe1804feef4fe9c8c3b"
 
 
 def enabled_agent_keys(settings):
@@ -110,6 +112,41 @@ def apt_install(packages):
             # Keep installed software, but discard downloaded .deb files even
             # when a package transaction fails.
             run(["apt-get", "clean"])
+
+
+def install_0xproto_nerd_font():
+    """Install the pinned 0xProto Nerd Font release for all guest users."""
+    destination = Path("/usr/local/share/fonts/ubuntu-vm-0xproto-nerd")
+    marker = destination / ".ubuntu-vm-version"
+    if marker.is_file() and marker.read_text().strip() == OXPROTO_NERD_FONT_VERSION:
+        run(["fc-cache", "-f", str(destination)])
+        return
+
+    url = ("https://github.com/ryanoasis/nerd-fonts/releases/download/"
+           f"v{OXPROTO_NERD_FONT_VERSION}/0xProto.zip")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ubuntu-vm-0xproto-", dir=destination.parent) as temporary:
+        archive = Path(temporary) / "0xProto.zip"
+        request = urllib.request.Request(url, headers={"User-Agent": "ubuntu-vm"})
+        with urllib.request.urlopen(request, timeout=60) as response, archive.open("wb") as output:
+            shutil.copyfileobj(response, output)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if digest != OXPROTO_NERD_FONT_SHA256:
+            raise RuntimeError(f"0xProto Nerd Font archive checksum mismatch: {digest}")
+
+        staging = Path(temporary) / "fonts"
+        staging.mkdir()
+        with zipfile.ZipFile(archive) as bundle:
+            for entry in bundle.infolist():
+                if entry.filename.lower().endswith(".ttf") and not entry.is_dir():
+                    (staging / Path(entry.filename).name).write_bytes(bundle.read(entry))
+        font_files = list(staging.glob("*.ttf"))
+        if not font_files:
+            raise RuntimeError("0xProto Nerd Font archive contained no TTF files")
+        (staging / ".ubuntu-vm-version").write_text(OXPROTO_NERD_FONT_VERSION + "\n")
+        shutil.rmtree(destination, ignore_errors=True)
+        staging.rename(destination)
+    run(["fc-cache", "-f", str(destination)])
 
 
 def apt_full_upgrade():
@@ -229,6 +266,7 @@ def configure(settings):
         package_list.append("firefox")
     apt_full_upgrade()
     apt_install(package_list)
+    install_0xproto_nerd_font()
     if proxy_enabled:
         proxy_url = proxy["proxyUrl"]
         run(["snap", "set", "system", f"proxy.http={proxy_url}", f"proxy.https={proxy_url}"])
