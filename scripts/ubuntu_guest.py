@@ -527,6 +527,12 @@ def configure_gnome_defaults(settings, username, home):
             "sources": f"[('xkb', '{settings.get('keyboard', 'us')}')]", "xkb-options": "['caps:swapescape']",
         },
         "org/gnome/desktop/session": {"idle-delay": "uint32 0"},
+        "org/gnome/desktop/wm/keybindings": {
+            "switch-to-workspace-left": "['<Super>Page_Up', '<Super>KP_Prior', '<Super><Alt>Left']",
+            "switch-to-workspace-right": "['<Super>Page_Down', '<Super>KP_Next', '<Super><Alt>Right']",
+            "switch-to-workspace-up": "@as []",
+            "switch-to-workspace-down": "@as []",
+        },
         "org/gnome/shell": {
             "favorite-apps": "[" + ", ".join(repr(x) for x in favorites) + "]",
             "enabled-extensions": "['ubuntu-appindicators@ubuntu.com', '" + dash_to_panel_uuid + "', 'system-monitor-panel@naimur', 'tiling-assistant@ubuntu.com', 'claude-usage@dvdstelt.github.io']",
