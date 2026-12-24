@@ -358,7 +358,9 @@ variable "dotfiles_links" {
   description = "Home-relative destination -> dotfiles-relative source."
   type        = map(string)
   default = {
+    ".zshrc"                    = ".zshrc"
     ".p10k.zsh"                 = ".p10k.zsh"
+    ".config/kitty/kitty.conf"  = ".config/kitty/kitty.conf"
     ".config/zed/settings.json" = ".config/zed/settings.json"
     ".config/zed/tasks.json"    = ".config/zed/tasks.json"
     ".config/zed/debug.json"    = ".config/zed/debug.json"
@@ -367,9 +369,9 @@ variable "dotfiles_links" {
     condition = alltrue(flatten([for dest, src in var.dotfiles_links : [
       !startswith(dest, "/") && !contains(split("/", dest), ".."),
       !startswith(src, "/") && !contains(split("/", src), ".."),
-      !contains([".zshrc", ".ssh", ".gnupg"], dest)
+      !contains([".ssh", ".gnupg"], dest)
     ]]))
-    error_message = "Use relative paths without '..'; do not replace .zshrc, .ssh, or .gnupg."
+    error_message = "Use relative paths without '..'; do not replace .ssh or .gnupg."
   }
 }
 variable "toolchains" {

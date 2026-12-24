@@ -9,14 +9,12 @@ from html.parser import HTMLParser
 import json
 import os
 import platform
-import pwd
 from pathlib import Path
 import shutil
 import shlex
 import subprocess
 import sys
 import io
-import tarfile
 import tempfile
 from urllib.parse import urljoin, urlsplit
 import urllib.request
@@ -29,7 +27,7 @@ AGENT_LAUNCHERS = {
     "chatgpt": ("ubuntu-vm-chatgpt.desktop", "ChatGPT", "chatgpt", False),
     "claudeCode": ("ubuntu-vm-agent-claude-code.desktop", "Claude Code", "claude", True),
     "opencode": ("ubuntu-vm-agent-opencode.desktop", "OpenCode", "opencode", True),
-    "antigravity": ("antigravity.desktop", "Antigravity", "antigravity %F", False),
+    "antigravity": ("antigravity-app.desktop", "Antigravity", "antigravity-app %F", False),
 }
 GNOME_EXTENSION_RELEASES = {
     "dash-to-panel@jderose9.github.com": (74, 75054),
@@ -255,6 +253,7 @@ def configure(settings):
         "btop", "sysstat", "iotop", "iptraf-ng", "net-tools", "podman", "docker.io",
         "docker-compose-v2", "zsh", "opensc", "pcscd", "pcsc-tools", "yubikey-manager",
         "gnupg", "libfido2-1", "nfs-common", "ca-certificates", "qemu-guest-agent", "dconf-cli", "jq", "ripgrep",
+        "fonts-noto-color-emoji", "fonts-unifont",
         "fd-find", "make", "direnv", "fonts-ubuntu", "fonts-dejavu-core", "ufw", "snapd", "flatpak",
         "build-essential", "procps", "file",
     ]
@@ -311,13 +310,6 @@ def configure(settings):
         p10k = home / ".oh-my-zsh/custom/themes/powerlevel10k"
         if not p10k.is_dir():
             run(["git", "clone", "--depth", "1", "https://github.com/romkatv/powerlevel10k.git", p10k])
-        write(home / ".zshrc", f'''export ZSH="$HOME/.oh-my-zsh"
-ZSH_THEME="powerlevel10k/powerlevel10k"
-plugins=(git kubectl)
-source "$ZSH/oh-my-zsh.sh"
-eval "$(direnv hook zsh)"
-[[ ! -r {shlex.quote(settings['dotfilesPath'] + '/.zshrc')} ]] || source {shlex.quote(settings['dotfilesPath'] + '/.zshrc')}
-''', 0o644)
         run(["chown", "-R", f"{username}:{settings['gid']}", omz])
 
     environment = {
@@ -705,15 +697,16 @@ def install_homebrew_toolchains(username, home, toolchains, needs_node):
     existing = profile_path.read_text() if profile_path.exists() else ""
     write(profile_path, f'export PATH="{brew_path}:$PATH"\n' + existing)
     zshrc = home / ".zshrc"
-    zsh_text = zshrc.read_text() if zshrc.exists() else ""
-    shellenv = f'eval "$({brew} shellenv)"'
-    if shellenv not in zsh_text:
-        write(zshrc, shellenv + "\n" + zsh_text)
-    zsh_text = zshrc.read_text()
-    profile_source = "source /etc/profile.d/ubuntu-vm.sh"
-    if profile_source not in zsh_text:
-        zshrc.write_text(zsh_text + "\n" + profile_source + "\n")
-    run(["chown", f"{username}:{group}", zshrc])
+    if not zshrc.is_symlink():
+        zsh_text = zshrc.read_text() if zshrc.exists() else ""
+        shellenv = f'eval "$({brew} shellenv)"'
+        if shellenv not in zsh_text:
+            write(zshrc, shellenv + "\n" + zsh_text)
+        zsh_text = zshrc.read_text()
+        profile_source = "source /etc/profile.d/ubuntu-vm.sh"
+        if profile_source not in zsh_text:
+            zshrc.write_text(zsh_text + "\n" + profile_source + "\n")
+        run(["chown", f"{username}:{group}", zshrc])
     if toolchains.get("jdk") or toolchains.get("garmin"):
         Path("/etc/profile.d/ubuntu-vm.sh").write_text(
             f'export JAVA_HOME="{prefix}/opt/openjdk"\n' +
@@ -781,7 +774,7 @@ def install_selected_apps(settings, home):
     if agents.get("claudeCode"):
         write(icon_dir / "claude-code.svg", settings["agentIcons"]["claudeCode"])
     if agents.get("antigravity"):
-        install_antigravity(settings["username"], home)
+        install_antigravity(home)
 
     enabled_agents = set(enabled_agent_keys(settings))
     if "chatgpt" not in enabled_agents:
@@ -793,7 +786,8 @@ def install_selected_apps(settings, home):
     for agent in enabled_agent_keys(settings):
         desktop_id, name, command, terminal = AGENT_LAUNCHERS[agent]
         if agent == "antigravity":
-            continue  # install_antigravity creates its app entry and icon.
+            # Use the package desktop file, which carries its packaged icon.
+            continue
         if agent == "claudeCode":
             icon = icon_dir / "claude-code.svg"
         elif agent == "chatgpt":
@@ -805,8 +799,7 @@ def install_selected_apps(settings, home):
                  f"Categories={'Network' if agent == 'chatgpt' else 'Development'};\n"
                  + (f"Icon={icon}\n" if icon else ""))
         write(home / ".local/share/applications" / desktop_id, entry)
-    if settings.get("defaultTerminal") == "kitty" or apps.get("terminals", {}).get("kitty"):
-        write(home / ".config/kitty/kitty.conf", "font_family 0xProto Nerd Font\nfont_size 12.0\nconfirm_os_window_close 0\nenable_audio_bell no\n")
+    # Kitty configuration is managed through dotfilesLinks, like Zsh and Zed.
 
 
 def install_chatgpt():
@@ -872,84 +865,28 @@ def install_downloaded_binary(url, destination, expected_base64):
     destination.chmod(0o755)
 
 
-def install_antigravity(username, home):
+def install_antigravity(home):
     url = latest_antigravity_url()
-    apt_install(["libgtk-3-0", "libnss3", "libasound2t64", "libgbm1", "libxkbcommon0", "libsecret-1-0", "libcups2t64", "libatk-bridge2.0-0", "libx11-6", "libxcomposite1", "libxdamage1", "libxrandr2", "libxfixes3", "libxcb1", "libxext6", "libcairo2", "libpango-1.0-0", "libfontconfig1", "libkrb5-3", "libunwind8", "libuuid1", "liblttng-ust1"])
-    destination = home / ".local/share/antigravity"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    release = url.split("/")[-3]
-    release_file = destination / ".release-url"
-    if release_file.is_file() and release_file.read_text().strip() == url:
-        print(f"Antigravity is already current ({release}).")
-    else:
-        staging = Path(tempfile.mkdtemp(prefix="antigravity-update-", dir=destination.parent))
-        backup = destination.with_name(destination.name + ".previous")
-        try:
-            binary_candidates = [staging / "Antigravity-x64/Antigravity",
-                                 staging / "Antigravity-x64/antigravity",
-                                 staging / "Antigravity", staging / "antigravity"]
-            with urllib.request.urlopen(url, timeout=120) as response:
-                data = response.read()
-            if not data.startswith(b"\x1f\x8b"):
-                raise RuntimeError("Google Antigravity download is not a gzip archive")
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-                root = staging.resolve()
-                for member in archive.getmembers():
-                    target = (staging / member.name).resolve()
-                    if root not in target.parents and target != root:
-                        raise RuntimeError("Unsafe path in Antigravity archive")
-                archive.extractall(staging)
-            binary = next((candidate for candidate in binary_candidates
-                           if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
-            if binary is None:
-                binary = next((candidate for name in ("Antigravity", "antigravity")
-                               for candidate in staging.rglob(name) if candidate.is_file()), None)
-            if binary is None:
-                raise RuntimeError("Google Antigravity archive does not contain its documented Antigravity executable")
-            (staging / ".release-url").write_text(url + "\n")
-            if backup.exists():
-                shutil.rmtree(backup)
-            if destination.exists():
-                destination.rename(backup)
-            try:
-                staging.rename(destination)
-            except Exception:
-                if backup.exists() and not destination.exists():
-                    backup.rename(destination)
-                raise
-            if backup.exists():
-                shutil.rmtree(backup)
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging)
+    with tempfile.NamedTemporaryFile(suffix=".deb") as package_file:
+        with urllib.request.urlopen(url, timeout=120) as response:
+            package = response.read()
+        if not package.startswith(b"!<arch>\n"):
+            raise RuntimeError("Google Antigravity download is not a valid Debian package")
+        package_file.write(package)
+        package_file.flush()
+        apt_install([package_file.name])
 
-    binary_candidates = [destination / "Antigravity-x64/Antigravity",
-                         destination / "Antigravity-x64/antigravity",
-                         destination / "Antigravity", destination / "antigravity"]
-    binary = next((candidate for candidate in binary_candidates
-                   if candidate.is_file() and (candidate.parent / "resources/app.asar").is_file()), None)
-    if binary is None:
-        binary = next((candidate for name in ("Antigravity", "antigravity")
-                       for candidate in destination.rglob(name) if candidate.is_file()), None)
-    if binary is None:
-        raise RuntimeError("Installed Antigravity archive does not contain its documented executable")
-    sandbox = next((candidate for candidate in destination.rglob("chrome-sandbox") if candidate.is_file()),
-                   destination / "Antigravity-x64/chrome-sandbox")
-    if sandbox.is_file():
-        run(["install", "-o", "root", "-g", "root", "-m", "4755", sandbox, "/usr/local/bin/antigravity-chrome-sandbox"])
-    stale_binary = destination / "antigravity"
-    if stale_binary != binary:
-        stale_binary.unlink(missing_ok=True)
-    write(home / ".local/bin/antigravity",
-          f"#!/bin/sh\nexport CHROME_DEVEL_SANDBOX=/usr/local/bin/antigravity-chrome-sandbox\nexec {shlex.quote(str(binary))} \"$@\"\n", 0o755)
-    run(["chown", "-R", f"{username}:{username}", destination, home / ".local/bin/antigravity"])
-    if sandbox.is_file():
-        run(["chown", "root:root", sandbox])
-        run(["chmod", "4755", sandbox])
-    icon = destination / "Antigravity-x64/resources/app.asar.unpacked/icon.ico"
-    write(home / ".local/share/applications/antigravity.desktop",
-          f"[Desktop Entry]\nName=Antigravity\nExec={home / '.local/bin/antigravity'} %F\nIcon={icon}\nStartupWMClass=antigravity\nType=Application\nCategories=Development;IDE;\n")
-    install_antigravity_updater()
+    # Google documents removing the extracted archive after switching to .deb.
+    legacy_archive = home / ".local/share/antigravity"
+    if legacy_archive.is_symlink():
+        legacy_archive.unlink()
+    elif legacy_archive.is_dir():
+        shutil.rmtree(legacy_archive)
+    (home / ".local/bin/antigravity").unlink(missing_ok=True)
+    Path("/usr/local/bin/update-antigravity").unlink(missing_ok=True)
+    Path("/usr/local/lib/ubuntu-vm/ubuntu_guest.py").unlink(missing_ok=True)
+    (home / ".local/share/applications/antigravity.desktop").unlink(missing_ok=True)
+    (home / ".local/share/applications/antigravity-app.desktop").unlink(missing_ok=True)
 
 
 class AntigravityDownloadLinks(HTMLParser):
@@ -978,26 +915,9 @@ def latest_antigravity_url():
         parts = urlsplit(url)
         if (parts.scheme == "https" and parts.netloc == "storage.googleapis.com" and
                 parts.path.startswith("/antigravity-public/antigravity-hub/") and
-                "/linux-x64/Antigravity.tar.gz" in parts.path):
+                "/linux-x64/Antigravity.deb" in parts.path):
             return url
-    raise RuntimeError("Google's Antigravity download page did not expose a Linux x64 tarball")
-
-
-def install_antigravity_updater():
-    library = Path("/usr/local/lib/ubuntu-vm")
-    library.mkdir(parents=True, exist_ok=True)
-    installed_script = library / "ubuntu_guest.py"
-    shutil.copyfile(Path(__file__), installed_script)
-    installed_script.chmod(0o755)
-    write("/usr/local/bin/update-antigravity",
-          "#!/bin/sh\nset -eu\nuser=${SUDO_USER:-${USER:-}}\nif [ -z \"$user\" ] || [ \"$user\" = root ]; then\n  echo 'Run this command from the Antigravity desktop user account.' >&2\n  exit 2\nfi\nexec sudo python3 /usr/local/lib/ubuntu-vm/ubuntu_guest.py update-antigravity \"$user\"\n", 0o755)
-
-
-def update_antigravity_for_user(username):
-    account = pwd.getpwnam(username)
-    if account.pw_uid == 0:
-        raise RuntimeError("Antigravity cannot be updated for root")
-    install_antigravity(username, Path(account.pw_dir))
+    raise RuntimeError("Google's Antigravity download page did not expose a Linux x64 Debian package")
 
 
 def install_gpu_check(encoder):
@@ -1006,13 +926,8 @@ def install_gpu_check(encoder):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "update-antigravity":
-        if os.geteuid() != 0:
-            raise SystemExit("update-antigravity must run through sudo")
-        update_antigravity_for_user(sys.argv[2])
-        raise SystemExit(0)
     if len(sys.argv) != 2:
-        raise SystemExit("usage: ubuntu_guest.py SETTINGS.json | update-antigravity USER")
+        raise SystemExit("usage: ubuntu_guest.py SETTINGS.json")
     if os.geteuid() != 0:
         raise SystemExit("ubuntu_guest.py must run as root")
     configure(json.loads(Path(sys.argv[1]).read_text()))
