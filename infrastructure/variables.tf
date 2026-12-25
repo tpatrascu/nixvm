@@ -52,6 +52,24 @@ variable "disk_gib" {
     error_message = "Allocate at least 20 GiB."
   }
 }
+variable "vm_storage_pool_type" {
+  description = "Storage backend for the VM root disk. LVM uses an existing volume group."
+  type        = string
+  default     = "dir"
+  validation {
+    condition     = contains(["dir", "lvm"], var.vm_storage_pool_type)
+    error_message = "vm_storage_pool_type must be dir or lvm."
+  }
+}
+variable "vm_storage_volume_group" {
+  description = "Existing LVM volume group for a logical pool. No physical devices or volume groups are created."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.vm_storage_volume_group == null ? var.vm_storage_pool_type != "lvm" : can(regex("^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,126}$", var.vm_storage_volume_group))
+    error_message = "Provide a valid existing vm_storage_volume_group when using an LVM pool."
+  }
+}
 variable "vm_storage_pool_name" {
   description = "Dedicated libvirt pool name for the new VM disk. Defaults to <VM name>-user."
   type        = string
@@ -345,6 +363,15 @@ variable "ssh_identity_file" {
   description = "Optional host private-key path; only its path is stored, never the key contents."
   type        = string
   default     = ""
+}
+variable "ssh_expose_port" {
+  description = "Host IPv4 TCP port for external SSH access to the guest. Null disables the host listener and its managed UFW rule."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.ssh_expose_port == null ? true : (var.ssh_expose_port >= 1 && var.ssh_expose_port <= 65535 && floor(var.ssh_expose_port) == var.ssh_expose_port)
+    error_message = "ssh_expose_port must be null or an integer from 1 to 65535."
+  }
 }
 variable "repository_path" {
   type    = string

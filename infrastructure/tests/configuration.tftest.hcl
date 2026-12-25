@@ -1,5 +1,35 @@
 mock_provider "libvirt" {}
 
+run "lvm_pool" {
+  command = plan
+  variables {
+    ssh_public_keys         = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOnlyNotARealKey validation"]
+    vm_storage_pool_type    = "lvm"
+    vm_storage_volume_group = "vg_vms"
+  }
+  assert {
+    condition     = libvirt_pool.vm.type == "logical" && libvirt_pool.vm.source.name == "vg_vms" && libvirt_pool.vm.target.path == "/dev/vg_vms"
+    error_message = "The logical pool must use the existing volume group."
+  }
+  assert {
+    condition     = libvirt_volume.user_root.name == "uvm-root" && libvirt_domain.vm.devices.disks[0].driver.type == "raw" && libvirt_domain.vm.devices.disks[0].source.block.dev == libvirt_volume.user_root.path
+    error_message = "The root disk must use a raw block device."
+  }
+  assert {
+    condition     = libvirt_volume.cloud_init.pool == libvirt_pool.seed[0].name && libvirt_pool.seed[0].type == "dir"
+    error_message = "The cloud-init ISO must remain in a directory pool."
+  }
+}
+
+run "reject_lvm_pool_without_vg" {
+  command = plan
+  variables {
+    ssh_public_keys      = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOnlyNotARealKey validation"]
+    vm_storage_pool_type = "lvm"
+  }
+  expect_failures = [var.vm_storage_volume_group]
+}
+
 variables {
   ssh_public_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOnlyNotARealKey validation"]
 }

@@ -29,23 +29,23 @@ locals {
     })
   }
   guest_config = merge(var.guest, {
-    hostname           = var.name
-    sshPublicKeys      = var.ssh_public_keys
-    repoPath           = "/home/${var.guest.username}/${var.name}"
-    dotfilesPath       = "/home/${var.guest.username}/.dotfiles"
-    dotfilesLinks      = var.dotfiles_links
-    apps               = local.guest_apps
-    defaultEditor      = var.default_editor
-    defaultTerminal    = var.default_terminal
-    defaultShell       = var.default_shell
-    defaultBrowser     = var.default_browser
-    additionalPackages = var.additional_packages
+    hostname            = var.name
+    sshPublicKeys       = var.ssh_public_keys
+    repoPath            = "/home/${var.guest.username}/${var.name}"
+    dotfilesPath        = "/home/${var.guest.username}/.dotfiles"
+    dotfilesLinks       = var.dotfiles_links
+    apps                = local.guest_apps
+    defaultEditor       = var.default_editor
+    defaultTerminal     = var.default_terminal
+    defaultShell        = var.default_shell
+    defaultBrowser      = var.default_browser
+    additionalPackages  = var.additional_packages
     defaultCodingAgents = var.default_coding_agents
-    ubuntuRelease      = var.ubuntu_release
-    toolchains         = var.toolchains
-    nfsMounts          = var.nfs_mounts
-    hostNfsExports     = var.host_nfs_exports
-    hostAddress        = coalesce(var.streaming.host_address, local.vm_network.gateway)
+    ubuntuRelease       = var.ubuntu_release
+    toolchains          = var.toolchains
+    nfsMounts           = var.nfs_mounts
+    hostNfsExports      = var.host_nfs_exports
+    hostAddress         = coalesce(var.streaming.host_address, local.vm_network.gateway)
     mitmproxy = {
       enabled  = var.mitmproxy_enabled
       proxyUrl = "http://${local.vm_network.gateway}:8080"
@@ -75,6 +75,7 @@ locals {
   }
   vm_pool_name    = coalesce(var.vm_storage_pool_name, "${var.name}-user")
   vm_pool_path    = coalesce(var.vm_storage_pool_path, "/var/lib/libvirt/images/${local.vm_pool_name}")
+  lvm_pool        = var.vm_storage_pool_type == "lvm"
   vm_network_name = "ubuntu-vm-${var.name}-nat"
   mac_address = var.mac_address != null ? var.mac_address : (
     var.name == "uvm" ? "52:54:00:dc:11:01" :
@@ -175,6 +176,13 @@ locals {
     nfs_enabled       = length(var.host_nfs_exports) > 0
     nfs_host          = local.guest_config.hostAddress
     mitmproxy_enabled = var.mitmproxy_enabled
+    ssh_expose_port   = var.ssh_expose_port
+    connection = {
+      name    = var.name
+      uri     = var.libvirt_uri
+      mac     = local.mac_address
+      network = local.vm_network_name
+    }
   }
 }
 
@@ -280,13 +288,28 @@ resource "terraform_data" "image" {
 }
 
 resource "libvirt_pool" "vm" {
-  name = local.vm_pool_name
-  type = "dir"
+  name   = local.vm_pool_name
+  type   = local.lvm_pool ? "logical" : "dir"
+  source = local.lvm_pool ? { name = var.vm_storage_volume_group } : null
+  target = {
+    path = local.lvm_pool ? "/dev/${var.vm_storage_volume_group}" : local.vm_pool_path
+    # Directory permissions do not apply to the existing LVM device directory.
+    permissions = local.lvm_pool ? null : {
+      owner = tostring(var.storage_owner_uid)
+      group = tostring(var.disk_permissions.gid)
+      mode  = "0770"
+    }
+  }
+  create = { autostart = true, start = true }
+}
+
+# An ISO is a file, so keep it in a directory pool when the root uses LVM.
+resource "libvirt_pool" "seed" {
+  count = local.lvm_pool ? 1 : 0
+  name  = "${local.vm_pool_name}-seed"
+  type  = "dir"
   target = {
     path = local.vm_pool_path
-    # The Terraform user owns the directory, while the QEMU runtime group can
-    # traverse and create VM disks. Keep this under libvirt's standard images
-    # tree so Ubuntu's generated AppArmor profiles can authorize it.
     permissions = {
       owner = tostring(var.storage_owner_uid)
       group = tostring(var.disk_permissions.gid)
@@ -296,21 +319,34 @@ resource "libvirt_pool" "vm" {
   create = { autostart = true, start = true }
 }
 
+# LVM volumes contain raw guest sectors. Convert the generated qcow2 image
+# before uploading it to the logical volume.
+resource "terraform_data" "raw_image" {
+  count            = local.lvm_pool ? 1 : 0
+  triggers_replace = [terraform_data.image.id]
+  provisioner "local-exec" {
+    command = "qemu-img convert -f qcow2 -O raw \"$BUILD/ubuntu-root.qcow2\" \"$BUILD/ubuntu-root.raw.tmp\" && mv \"$BUILD/ubuntu-root.raw.tmp\" \"$BUILD/ubuntu-root.raw\""
+    environment = {
+      BUILD = local.build_dir
+    }
+  }
+}
+
 resource "libvirt_volume" "user_root" {
-  name       = "${var.name}.qcow2"
+  name       = local.lvm_pool ? "${var.name}-root" : "${var.name}.qcow2"
   pool       = libvirt_pool.vm.name
   capacity   = var.disk_gib * 1024 * 1024 * 1024
-  allocation = 0
+  allocation = local.lvm_pool ? null : 0
   target = {
-    format = { type = "qcow2" }
+    format = local.lvm_pool ? null : { type = "qcow2" }
     permissions = {
       owner = tostring(var.storage_owner_uid)
       group = tostring(var.disk_permissions.gid)
       mode  = "0660"
     }
   }
-  create     = { content = { url = "${local.build_dir}/ubuntu-root.qcow2" } }
-  depends_on = [terraform_data.image, libvirt_pool.vm]
+  create     = { content = { url = local.lvm_pool ? "${local.build_dir}/ubuntu-root.raw" : "${local.build_dir}/ubuntu-root.qcow2" } }
+  depends_on = [terraform_data.image, terraform_data.raw_image, libvirt_pool.vm]
   lifecycle {
     ignore_changes = [
       create, allocation, allocation_unit, capacity_unit,
@@ -321,7 +357,7 @@ resource "libvirt_volume" "user_root" {
 
 resource "libvirt_volume" "cloud_init" {
   name       = "${var.name}-cloud-init.iso"
-  pool       = libvirt_pool.vm.name
+  pool       = local.lvm_pool ? libvirt_pool.seed[0].name : libvirt_pool.vm.name
   capacity   = 16 * 1024 * 1024
   allocation = 0
   target = {
@@ -375,11 +411,14 @@ resource "libvirt_domain" "vm" {
   devices = {
     disks = [{
       device = "disk"
-      driver = { name = "qemu", type = "qcow2", cache = "none" }
+      driver = { name = "qemu", type = local.lvm_pool ? "raw" : "qcow2", cache = "none" }
       # Use the resolved file path in domain XML. Ubuntu's AppArmor helper
       # omits disk permissions for pool/volume references, so QEMU receives
       # EACCES even when the volume's Unix owner and group are correct.
-      source = { file = { file = libvirt_volume.user_root.path } }
+      source = {
+        block = local.lvm_pool ? { dev = libvirt_volume.user_root.path } : null
+        file  = local.lvm_pool ? null : { file = libvirt_volume.user_root.path }
+      }
       target = { dev = "vda", bus = "virtio" }
       }, {
       device   = "cdrom"

@@ -467,6 +467,7 @@ class UbuntuVMFirewallTest(unittest.TestCase):
                           side_effect=lambda _name: events.append("install-spice-shortcut")):
             ubuntu_vm_wrapper.main(["up"])
         self.assertEqual(events, [
+            ("internal", "install-host-dependencies"),
             ("internal", "setup-host-nfs", []),
             ("internal", "check-host-nfs", []),
             ("internal", "define-network-filter", []),
@@ -499,8 +500,8 @@ class UbuntuVMFirewallTest(unittest.TestCase):
                  patch.object(ubuntu_vm_wrapper.subprocess, "run") as run:
                 ubuntu_vm_wrapper.install_spice_shortcut("ubuntu-vm")
 
-            launcher = data_home / "applications/ubuntu-vm-spice-ubuntu_vm.desktop"
-            shortcut = desktop / "ubuntu-vm-spice-ubuntu_vm.desktop"
+            launcher = data_home / "applications/ubuntu-vm-spice-ubuntu-vm.desktop"
+            shortcut = desktop / "ubuntu-vm-spice-ubuntu-vm.desktop"
             self.assertEqual(launcher.read_text(encoding="utf-8"), shortcut.read_text(encoding="utf-8"))
             self.assertIn('Exec=env GDK_BACKEND=x11 GDK_SCALE=1 "/usr/bin/virt-viewer" --auto-resize=always -c qemu:///system --domain-name "ubuntu-vm"',
                           launcher.read_text())

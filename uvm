@@ -503,6 +503,7 @@ def main(arguments):
         variables, operation = split_arguments(extra, profile)
         vm_name = current_vm_name()
         tofu("destroy", [*variables, *operation])
+        internal("cleanup-ssh-exposure", ["--name", vm_name or profile])
         if vm_name:
             # Keep the downloaded Ubuntu base image for later profile recreation.
             (ROOT / ".runtime" / vm_name / "known_hosts").unlink(missing_ok=True)

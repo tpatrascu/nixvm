@@ -38,15 +38,16 @@ class RepositoryTransferTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
-    def test_guest_host_ca_cleanup_is_safe_with_zsh_unmatched_globs(self):
+    def test_guest_host_ca_sync_removes_stale_files_with_rsync(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(ubuntu_vm, "host_ca_cache_dir", return_value=Path(directory)), \
-             patch.object(ubuntu_vm, "remote") as remote:
-            ubuntu_vm.sync_guest_host_ca({"guest_config": {"repoPath": "/home/user/ubuntu-vm"}})
-        command = remote.call_args.args[1]
-        self.assertIn("find /tmp/ubuntu-vm-cas", command)
-        self.assertIn("-name 'host-ca-*.pem' -delete", command)
-        self.assertNotIn("rm -f", command)
+             patch.object(ubuntu_vm, "remote") as remote, \
+             patch.object(ubuntu_vm, "ssh_args", return_value=["ssh", "guest"]), \
+             patch.object(ubuntu_vm, "run") as run:
+            ubuntu_vm.copy_host_cas_to_guest({})
+        self.assertIn("mkdir -p /tmp/ubuntu-vm-cas", remote.call_args.args[1])
+        self.assertIn("--delete", run.call_args.args[0])
+        self.assertEqual(run.call_args.args[0][-1], "guest:/tmp/ubuntu-vm-cas/")
 
     def test_host_ca_source_directories_follow_distribution(self):
         expected = {

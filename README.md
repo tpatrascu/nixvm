@@ -23,7 +23,18 @@ virsh -c qemu:///system pool-list --all
 test -r /dev/kvm && test -w /dev/kvm
 ```
 
-The VM disk uses a dedicated directory pool below `/var/lib/libvirt/images`. The OpenTofu user owns the directory, and the QEMU runtime group has access. Set `storage_owner_uid` and `disk_permissions.gid` to the host's numeric IDs when they differ from the example. The UEFI inputs default to Ubuntu's OVMF paths.
+By default the VM disk uses a dedicated directory pool below `/var/lib/libvirt/images`. The OpenTofu user owns the directory, and the QEMU runtime group has access. Set `storage_owner_uid` and `disk_permissions.gid` to the host's numeric IDs when they differ from the example. The UEFI inputs default to Ubuntu's OVMF paths.
+
+For an existing LVM volume group, set these values in the VM's tfvars file.
+
+```hcl
+vm_storage_pool_type    = "lvm"
+vm_storage_volume_group = "vg_vms"
+```
+
+The logical pool creates a raw logical volume of `disk_gib` capacity. Ensure the VG has sufficient free extents and is not already managed by another libvirt pool. The system leaves VG and physical device creation to the administrator. The cloud-init ISO remains in a separate directory pool named `<pool name>-seed`, using `vm_storage_pool_path` or its usual default. Set the same UID and GID inputs for the volume and seed directory, and ensure libvirt can access the block device under the host's security policy.
+
+The build converts the qcow2 image to a sparse raw staging file before upload. Allow space for that file in `.build/<VM name>` and for the full logical volume in the VG. Changing an existing VM's pool type can replace its storage and destroy guest data. Back up the VM and review the OpenTofu plan before switching.
 
 ## Create the Ubuntu VM
 
@@ -62,6 +73,20 @@ The selected dotfiles directory and repository must be Git working trees. If `~/
 OpenTofu applies a libvirt network filter to each Ubuntu VM. It blocks guest egress to private, special-use, and host addresses except for the configured allow rules and managed gateway services. DNS to the VM's gateway is allowed. A host systemd timer refreshes live host addresses and IPv6 prefixes while the VM runs. The guest also enables UFW with inbound traffic denied by default, allowing SSH from the VM gateway and configured streaming access from that host.
 
 `host_access`, `internal_network_deny`, and `internal_network_allow` control guest-initiated access. `mitmproxy_enabled` configures the shared host proxy and guest proxy environment. The proxy CA and explicitly copied host certificates are installed into Ubuntu's trust store. `host_firewall = "ufw"` adds narrow host UFW rules for DNS, mitmproxy, and configured NFS services.
+
+To expose guest SSH on the host, set `ssh_expose_port = 2222` in the profile's
+tfvars file and run `./uvm up`. Connect with
+`ssh -p 2222 <guest-user>@<host-ip>` using a key authorized in the guest.
+The host listener accepts IPv4 connections on all interfaces and forwards them
+to guest TCP port 22. This option also manages an inbound UFW allow rule for
+the selected TCP port, independently of `host_firewall`. UFW must be installed.
+The rule permits any IPv4 source, so restrict access with your network firewall
+if needed. The listener runs as a systemd user service and requires the user's
+systemd session. Set the port to `null` and run `./uvm up` to remove the
+listener and its rule. `./uvm destroy` also removes them. Local `./uvm ssh`
+continues to work with the exposure disabled.
+Choose an unused port above 1023 unless the host permits unprivileged binding
+to lower ports.
 
 NFS host exports are prepared interactively before OpenTofu applies guest mounts. Use `./uvm nfs setup` and `./uvm nfs cleanup` for host export management. `./uvm destroy` retains host exports.
 

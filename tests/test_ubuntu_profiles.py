@@ -60,6 +60,7 @@ class ProfileSelectionTests(unittest.TestCase):
 
     def test_up_auto_approves_tofu_apply(self):
         with patch.dict(os.environ, {}, clear=False), \
+             patch.object(ubuntu_vm_wrapper, "up_ssh_variables", side_effect=lambda variables, _name: variables), \
              patch.object(ubuntu_vm_wrapper, "ensure_workspace"), \
              patch.object(ubuntu_vm_wrapper, "split_arguments", return_value=(
                  ["-var=name=uvm"], ["-lock-timeout=30s"]
@@ -76,6 +77,7 @@ class ProfileSelectionTests(unittest.TestCase):
 
     def test_up_does_not_duplicate_explicit_auto_approve(self):
         with patch.dict(os.environ, {}, clear=False), \
+             patch.object(ubuntu_vm_wrapper, "up_ssh_variables", side_effect=lambda variables, _name: variables), \
              patch.object(ubuntu_vm_wrapper, "ensure_workspace"), \
              patch.object(ubuntu_vm_wrapper, "split_arguments", return_value=(
                  ["-var=name=uvm"], ["-auto-approve"]

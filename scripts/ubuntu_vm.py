@@ -71,7 +71,7 @@ def guest_ip(c):
                 # matches this VM; otherwise use the latest expiry.
                 hostname = words[index + 1] if index + 1 < len(words) else ""
                 expiry = " ".join(words[:2])
-                candidates.append((hostname == c["name"], expiry, str(ip)))
+                candidates.append((hostname == c.get("name"), expiry, str(ip)))
     if candidates:
         return max(candidates)[2]
     raise RuntimeError("No IPv4 DHCP lease yet for the VM MAC")
@@ -1240,6 +1240,8 @@ def tofu_host_firewall_config(extra):
         "gateway = local.host_firewall_config.gateway, "
         "nfs_enabled = local.host_firewall_config.nfs_enabled, "
         "nfs_host = local.host_firewall_config.nfs_host, "
+        "ssh_expose_port = local.host_firewall_config.ssh_expose_port, "
+        "connection = local.host_firewall_config.connection, "
         "mitmproxy_enabled = local.host_firewall_config.mitmproxy_enabled})"
     )
     result = run(["tofu", f"-chdir={ROOT / 'infrastructure'}", "console", *extra],
@@ -1305,8 +1307,9 @@ def reconcile_ufw_rules(existing, desired):
 
 def configure_host_firewall(extra=()):
     config = tofu_host_firewall_config(extra)
+    configure_ssh_exposure(config)
     if config["method"] == "disabled":
-        print("Host firewall integration is disabled; UFW was not changed.")
+        print("Host service firewall integration is disabled.")
         return
     if config["method"] != "ufw":
         raise ValueError(f"Unsupported host firewall method: {config['method']!r}")
@@ -1337,6 +1340,98 @@ def configure_host_firewall(extra=()):
     else:
         print(f"Configured persistent UFW rules for {config['name']}: "
               + ", ".join(f"{port}/{protocol}" for _, _, port, protocol in rules))
+
+
+def ssh_exposure_paths(name):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+        raise ValueError("Invalid VM name")
+    units = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "ubuntu-vm" / name
+    return units / f"ubuntu-vm-{name}-ssh.service", state / "ssh-forward.json"
+
+
+def ssh_ufw_rules(admin, name):
+    """Read saved rules even when UFW is inactive."""
+    marker = f"uvm-ssh-exposure-{name}"
+    result = output(admin + ["ufw", "show", "added"])
+    rules = []
+    for line in result.splitlines():
+        if not line.startswith("ufw "):
+            continue
+        words = shlex.split(line)
+        if (len(words) >= 4 and words[0] == "ufw" and "comment" in words
+                and words[words.index("comment") + 1:] == [marker]):
+            rules.append(words[1:])
+    return rules
+
+
+def reconcile_ssh_ufw(admin, name, port):
+    marker = f"uvm-ssh-exposure-{name}"
+    rules = ssh_ufw_rules(admin, name)
+    desired = (["allow", "in", "from", "0.0.0.0/0", "to", "any", "port", str(port),
+                "proto", "tcp", "comment", marker] if port is not None else None)
+    # UFW may normalize the spelling of a saved rule. Recreate it only when
+    # its port or protocol differs.
+    kept = False
+    for rule in rules:
+        matches = (desired is not None and
+                   (f"{port}/tcp" in rule or
+                    ("port" in rule and rule[rule.index("port") + 1] == str(port)
+                     and "tcp" in rule)))
+        if matches and not kept:
+            kept = True
+        else:
+            run(admin + ["ufw", "--force", "delete", *rule])
+    if desired and not kept:
+        run(admin + ["ufw", *desired])
+
+
+def cleanup_ssh_exposure(name):
+    unit, config_file = ssh_exposure_paths(name)
+    if not unit.exists() and not config_file.exists():
+        return
+    run(["systemctl", "--user", "disable", "--now", unit.name])
+    admin = host_admin_prefix()
+    if shutil.which("ufw") is None:
+        raise RuntimeError("Cannot remove the managed SSH rule because ufw is not installed.")
+    reconcile_ssh_ufw(admin, name, None)
+    unit.unlink(missing_ok=True)
+    config_file.unlink(missing_ok=True)
+    run(["systemctl", "--user", "daemon-reload"])
+
+
+def configure_ssh_exposure(config):
+    name = config["name"]
+    port = config.get("ssh_expose_port")
+    if port is None:
+        cleanup_ssh_exposure(name)
+        return
+    if shutil.which("ufw") is None:
+        raise RuntimeError("ssh_expose_port requires ufw on the host.")
+    unit, config_file = ssh_exposure_paths(name)
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    config_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    config_file.write_text(json.dumps({"port": port, "connection": config["connection"]}) + "\n")
+    config_file.chmod(0o600)
+    unit.write_text(f"""[Unit]
+Description=UbuntuVM SSH forwarding for {name}
+
+[Service]
+Type=notify
+ExecStart={systemd_unit_value(sys.executable)} {systemd_unit_value(ROOT / 'scripts' / 'ssh_forward.py')} {systemd_unit_value(config_file)}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+""")
+    unit.chmod(0o600)
+    run(["systemctl", "--user", "daemon-reload"])
+    run(["systemctl", "--user", "enable", unit.name])
+    run(["systemctl", "--user", "restart", unit.name])
+    admin = host_admin_prefix()
+    reconcile_ssh_ufw(admin, name, port)
+    print(f"SSH forwarding for {name} is configured on host TCP port {port}.")
 
 
 def host_os_release():
@@ -1625,10 +1720,7 @@ def setup_host_hostname():
     print(f"Updated {hostname} -> {address} in {HOSTS_FILE}.")
 
 
-def cleanup_host_hostname(hostname):
-    if HOSTS_FILE.is_symlink():
-        raise RuntimeError(f"{HOSTS_FILE} is a symlink managed by the host OS; remove {hostname} through that system's configuration.")
-    contents = HOSTS_FILE.read_text(encoding="utf-8")
+def remove_vm_hosts_entry(contents, hostname):
     lines = contents.splitlines()
     kept = []
     changed = False
@@ -1638,16 +1730,29 @@ def cleanup_host_hostname(hostname):
         if len(fields) >= 2 and hostname in fields[1:] and separator and comment.strip().startswith("Managed by ubuntu-vm"):
             aliases = [alias for alias in fields[1:] if alias != hostname]
             if aliases:
-                line = " ".join([fields[0], *aliases]) + f" #{comment.lstrip()}"
+                line = " ".join([fields[0], *aliases])
+                remaining_comment = comment.strip().removeprefix("Managed by ubuntu-vm").strip()
+                if remaining_comment:
+                    line += f" # {remaining_comment}"
                 kept.append(line)
             changed = True
         else:
             kept.append(line)
     if not changed:
+        return contents, False
+    newline = "\n" if contents.endswith("\n") else ""
+    return "\n".join(kept) + newline, True
+
+
+def cleanup_host_hostname(hostname):
+    if HOSTS_FILE.is_symlink():
+        raise RuntimeError(f"{HOSTS_FILE} is a symlink managed by the host OS; remove {hostname} through that system's configuration.")
+    contents = HOSTS_FILE.read_text(encoding="utf-8")
+    updated, changed = remove_vm_hosts_entry(contents, hostname)
+    if not changed:
         print(f"No managed {hostname} entry in {HOSTS_FILE}.")
         return
-    newline = "\n" if contents.endswith("\n") else ""
-    write_hosts_file("\n".join(kept) + newline, "ubuntu-vm-hosts-")
+    write_hosts_file(updated, "ubuntu-vm-hosts-")
     print(f"Removed managed {hostname} entry from {HOSTS_FILE}.")
 
 
@@ -2078,7 +2183,7 @@ def usb(c, attach, selector=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["build-image", "remove-image", "define-network-filter", "refresh-network-filter", "cleanup-network-filter-refresh", "firewall-test", "check-host-nfs", "setup-host-nfs", "setup-host-firewall", "setup-host-mitmproxy", "cleanup-host-mitmproxy", "setup-hostname", "cleanup-hostname", "bootstrap", "preflight", "install-host-dependencies", "ssh", "spice", "forward", "ensure-vm-nat",
+    parser.add_argument("command", choices=["build-image", "remove-image", "define-network-filter", "refresh-network-filter", "cleanup-network-filter-refresh", "firewall-test", "check-host-nfs", "setup-host-nfs", "setup-host-firewall", "cleanup-ssh-exposure", "setup-host-mitmproxy", "cleanup-host-mitmproxy", "setup-hostname", "cleanup-hostname", "bootstrap", "preflight", "install-host-dependencies", "ssh", "spice", "forward", "ensure-vm-nat",
                         "usb-attach", "usb-detach", "rebuild", "password", "reboot", "start", "stop",
                         "reprovision", "import-public-keys", "gpu-check", "token-check", "update-config", "update-dotfiles", "copy-host-cas", "ip"])
     parser.add_argument("--name", default=os.environ.get("UBUNTUVM_PROFILE", "uvm"),
@@ -2113,6 +2218,8 @@ def main():
         return configure_host_nfs(extra)
     if args.command == "setup-host-firewall":
         return configure_host_firewall(extra)
+    if args.command == "cleanup-ssh-exposure":
+        return cleanup_ssh_exposure(args.name)
     if args.command == "setup-host-mitmproxy":
         return setup_host_mitmproxy(extra)
     if args.command == "ensure-vm-nat":

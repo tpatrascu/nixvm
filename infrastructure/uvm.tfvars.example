@@ -10,6 +10,8 @@ ssh_public_keys = ["ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY"]
 # Add additional host keys as separate list entries; the guest authorizes all of them.
 # Set to the private key matching one ssh_public_keys entry to avoid agent fallback.
 # ssh_identity_file = "~/.ssh/id_ed25519"
+# Optional host IPv4 TCP listener and UFW allow rule for guest SSH.
+# ssh_expose_port = 2222
 repository_path = ".." # Relative to infrastructure/
 dotfiles_path   = "~/.dotfiles"
 
@@ -83,6 +85,11 @@ dotfiles_path   = "~/.dotfiles"
 # disk_permissions = { gid = 64055 }
 # vm_storage_pool_name = "uvm-user"
 # vm_storage_pool_path = "/var/lib/libvirt/images/uvm-user"
+# For an existing LVM volume group, use a libvirt logical pool instead.
+# The root disk consumes disk_gib of VG space. The ISO still uses the
+# directory above, under a separate <pool name>-seed pool.
+# vm_storage_pool_type   = "lvm"
+# vm_storage_volume_group = "vg_vms"
 
 # Defaults for Ubuntu's ovmf package. Override for another distribution.
 # uefi = {
