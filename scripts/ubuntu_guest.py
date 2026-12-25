@@ -32,6 +32,7 @@ AGENT_LAUNCHERS = {
 GNOME_EXTENSION_RELEASES = {
     "dash-to-panel@jderose9.github.com": (74, 75054),
     "system-monitor-panel@naimur": (9, 78624),
+    "claude-usage@dvdstelt.github.io": (19, 79389),
 }
 OXPROTO_NERD_FONT_VERSION = "3.5.1"
 OXPROTO_NERD_FONT_SHA256 = "8951412356611266734e2e9904173d437b804af1ffce4fe1804feef4fe9c8c3b"
