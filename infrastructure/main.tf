@@ -278,14 +278,15 @@ resource "terraform_data" "image" {
   provisioner "local-exec" {
     command = "python3 \"$UBUNTUVM_ROOT/scripts/ubuntu_vm.py\" build-image"
     environment = {
-      UBUNTUVM_ROOT        = local.root
-      UBUNTUVM_BUILD       = local.build_dir
-      UBUNTUVM_IMAGE_CACHE = local.image_cache_dir
-      UBUNTUVM_CONFIG      = jsonencode(local.guest_config)
-      UBUNTUVM_CONNECTION  = jsonencode(local.connection)
-      UBUNTUVM_REPOSITORY  = abspath(pathexpand(var.repository_path))
-      UBUNTUVM_DOTFILES    = abspath(pathexpand(var.dotfiles_path))
-      UBUNTUVM_DISK_GIB    = tostring(var.disk_gib)
+      UBUNTUVM_ROOT              = local.root
+      UBUNTUVM_BUILD             = local.build_dir
+      UBUNTUVM_IMAGE_CACHE       = local.image_cache_dir
+      UBUNTUVM_CONFIG            = jsonencode(local.guest_config)
+      UBUNTUVM_CONNECTION        = jsonencode(local.connection)
+      UBUNTUVM_REPOSITORY        = abspath(pathexpand(var.repository_path))
+      UBUNTUVM_DOTFILES          = abspath(pathexpand(var.dotfiles_path))
+      UBUNTUVM_DISK_GIB          = tostring(var.disk_gib)
+      UBUNTUVM_STORAGE_POOL_TYPE = var.vm_storage_pool_type
     }
   }
 }
@@ -322,15 +323,18 @@ resource "libvirt_pool" "seed" {
   create = { autostart = true, start = true }
 }
 
-# LVM volumes contain raw guest sectors. Convert the generated qcow2 image
-# before uploading it to the logical volume.
+# LVM volumes contain raw guest sectors. Convert the unresized base qcow2 image
+# rather than resizing it to disk_gib first; libvirt creates the logical volume
+# at disk_gib and uploads only the unresized raw image, which cloud-init expands
+# to fill the volume on first boot.
 resource "terraform_data" "raw_image" {
   count            = local.lvm_pool ? 1 : 0
-  triggers_replace = [terraform_data.image.id]
+  triggers_replace = [terraform_data.image.id, var.ubuntu_release]
   provisioner "local-exec" {
-    command = "qemu-img convert -f qcow2 -O raw \"$BUILD/ubuntu-root.qcow2\" \"$BUILD/ubuntu-root.raw.tmp\" && mv \"$BUILD/ubuntu-root.raw.tmp\" \"$BUILD/ubuntu-root.raw\""
+    command = "mkdir -p \"$BUILD\" && qemu-img convert -f qcow2 -O raw \"$BASE_IMAGE\" \"$BUILD/ubuntu-root.raw.tmp\" && mv \"$BUILD/ubuntu-root.raw.tmp\" \"$BUILD/ubuntu-root.raw\""
     environment = {
-      BUILD = local.build_dir
+      BUILD      = local.build_dir
+      BASE_IMAGE = "${local.image_cache_dir}/ubuntu-${var.ubuntu_release}-server-cloudimg-amd64.qcow2"
     }
   }
 }

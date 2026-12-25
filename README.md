@@ -34,7 +34,7 @@ vm_storage_volume_group = "vg_vms"
 
 The logical pool creates a raw logical volume of `disk_gib` capacity. Ensure the VG has sufficient free extents and is not already managed by another libvirt pool. The system leaves VG and physical device creation to the administrator. The cloud-init ISO remains in a separate directory pool named `<pool name>-seed`, using `vm_storage_pool_path` or its usual default. Set the same UID and GID inputs for the volume and seed directory, and ensure libvirt can access the block device under the host's security policy.
 
-The build converts the qcow2 image to a sparse raw staging file before upload. Allow space for that file in `.build/<VM name>` and for the full logical volume in the VG. Changing an existing VM's pool type can replace its storage and destroy guest data. Back up the VM and review the OpenTofu plan before switching.
+The build converts the unresized base qcow2 image to a raw staging file (~3.5 GiB) before uploading it to the full-capacity logical volume; Ubuntu `cloud-init` expands the root partition and filesystem to `disk_gib` on first boot. Allow space for that staging file in `.build/<VM name>` and for the full logical volume in the VG. Changing an existing VM's pool type can replace its storage and destroy guest data. Back up the VM and review the OpenTofu plan before switching.
 
 ## Create the Ubuntu VM
 

@@ -453,6 +453,72 @@ class HostTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     ubuntu_vm.update_dotfiles()
 
+    def test_build_image_skips_qcow2_copy_and_resize_for_lvm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "build"
+            cache = root / "shared"
+            build.mkdir()
+            cache.mkdir()
+            base = cache / "ubuntu-26.04-server-cloudimg-amd64.qcow2"
+            base.write_bytes(b"qcow2-base")
+            stale = build / "ubuntu-root.qcow2"
+            stale.write_bytes(b"stale-resized")
+            config = {
+                "hostname": "lvmvm",
+                "username": "user",
+                "uid": 1000,
+                "gid": 1000,
+                "ubuntuRelease": "26.04",
+                "sshPublicKeys": ["ssh-ed25519 AAAATest key"],
+            }
+            env = {
+                "UBUNTUVM_CONFIG": json.dumps(config),
+                "UBUNTUVM_BUILD": str(build),
+                "UBUNTUVM_IMAGE_CACHE": str(cache),
+                "UBUNTUVM_DISK_GIB": "400",
+                "UBUNTUVM_STORAGE_POOL_TYPE": "lvm",
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                 patch.object(ubuntu_vm, "run") as run:
+                ubuntu_vm.build_image()
+            self.assertFalse(stale.exists())
+            self.assertEqual(len(run.call_args_list), 1)
+            self.assertEqual(run.call_args_list[0].args[0][0], "cloud-localds")
+
+    def test_build_image_copies_and_resizes_qcow2_for_dir_pool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "build"
+            cache = root / "shared"
+            build.mkdir()
+            cache.mkdir()
+            base = cache / "ubuntu-26.04-server-cloudimg-amd64.qcow2"
+            base.write_bytes(b"qcow2-base")
+            config = {
+                "hostname": "dirvm",
+                "username": "user",
+                "uid": 1000,
+                "gid": 1000,
+                "ubuntuRelease": "26.04",
+                "sshPublicKeys": ["ssh-ed25519 AAAATest key"],
+            }
+            env = {
+                "UBUNTUVM_CONFIG": json.dumps(config),
+                "UBUNTUVM_BUILD": str(build),
+                "UBUNTUVM_IMAGE_CACHE": str(cache),
+                "UBUNTUVM_DISK_GIB": "400",
+                "UBUNTUVM_STORAGE_POOL_TYPE": "dir",
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                 patch.object(ubuntu_vm, "run") as run:
+                ubuntu_vm.build_image()
+            self.assertEqual((build / "ubuntu-root.qcow2").read_bytes(), b"qcow2-base")
+            self.assertEqual(run.call_args_list[0].args[0], [
+                "qemu-img", "resize", build / "ubuntu-root.qcow2", "400G",
+            ])
+            self.assertEqual(run.call_args_list[1].args[0][0], "cloud-localds")
+
 
 if __name__ == "__main__":
     unittest.main()

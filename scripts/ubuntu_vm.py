@@ -273,8 +273,17 @@ def build_image():
         finally:
             temporary_download.unlink(missing_ok=True)
     print(f"Using verified Ubuntu {release} cloud image: {base_image}")
-    shutil.copyfile(base_image, image)
-    run(["qemu-img", "resize", image, os.environ["UBUNTUVM_DISK_GIB"] + "G"])
+    pool_type = os.environ.get("UBUNTUVM_STORAGE_POOL_TYPE", "dir")
+    if pool_type not in {"dir", "lvm"}:
+        raise ValueError(f"Unsupported storage pool type: {pool_type}")
+    if pool_type == "lvm":
+        # LVM creates the logical volume at disk_gib directly; keep the base
+        # image unresized so only the base image is converted and uploaded,
+        # letting cloud-init grow the root filesystem on first boot.
+        image.unlink(missing_ok=True)
+    else:
+        shutil.copyfile(base_image, image)
+        run(["qemu-img", "resize", image, os.environ["UBUNTUVM_DISK_GIB"] + "G"])
 
     username = settings["username"]
     user_data = {

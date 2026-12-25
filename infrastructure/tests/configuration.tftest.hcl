@@ -4,6 +4,7 @@ run "lvm_pool" {
   command = plan
   variables {
     ssh_public_keys         = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOnlyNotARealKey validation"]
+    disk_gib                = 400
     vm_storage_pool_type    = "lvm"
     vm_storage_volume_group = "vg_vms"
   }
@@ -12,12 +13,12 @@ run "lvm_pool" {
     error_message = "The logical pool must use the existing volume group."
   }
   assert {
-    condition     = libvirt_volume.user_root.name == "uvm-root" && libvirt_domain.vm.devices.disks[0].driver.type == "raw" && libvirt_domain.vm.devices.disks[0].source.block.dev == libvirt_volume.user_root.path
-    error_message = "The root disk must use a raw block device."
+    condition     = libvirt_volume.user_root.name == "uvm-root" && libvirt_volume.user_root.capacity == 400 * 1024 * 1024 * 1024 && libvirt_domain.vm.devices.disks[0].driver.type == "raw" && libvirt_domain.vm.devices.disks[0].source.block.dev == libvirt_volume.user_root.path
+    error_message = "The root disk must use a full-capacity raw block device."
   }
   assert {
-    condition     = libvirt_volume.cloud_init.pool == libvirt_pool.seed[0].name && libvirt_pool.seed[0].type == "dir"
-    error_message = "The cloud-init ISO must remain in a directory pool."
+    condition     = length(terraform_data.raw_image) == 1 && libvirt_volume.cloud_init.pool == libvirt_pool.seed[0].name && libvirt_pool.seed[0].type == "dir"
+    error_message = "LVM pools must convert the unresized raw image and keep the cloud-init ISO in a directory pool."
   }
 }
 
