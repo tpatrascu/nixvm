@@ -1211,7 +1211,7 @@ def run_firewall_tests(extra):
             for command in ufw_probe_allow_commands(admin, config, probe_marker):
                 run(command)
         run([sys.executable, "-m", "unittest", "discover", "-s", ROOT / "tests",
-             "-p", "test_firewall.py", "-v"], env=env)
+             "-p", "test_ubuntu_firewall.py", "-v"], env=env)
     finally:
         if admin is not None:
             for number in ufw_managed_rule_numbers(admin, probe_marker):
