@@ -1994,13 +1994,29 @@ def install_missing_host_packages():
             "Install the packages providing these missing commands manually on this distribution: "
             + ", ".join(missing_commands)
         )
-    missing = []
-    for package in HOST_APT_PACKAGES:
+    def installed(package):
         result = subprocess.run(
             ["dpkg-query", "-W", "-f=${db:Status-Abbrev}", package],
             text=True, capture_output=True, check=False,
         )
-        if result.returncode != 0 or not result.stdout.startswith("ii"):
+        return result.returncode == 0 and result.stdout.startswith("ii")
+
+    missing = []
+    for package in HOST_APT_PACKAGES:
+        if package == "qemu-system-x86":
+            if installed("qemu-system-x86-hwe") or installed(package):
+                continue
+            policy = subprocess.run(
+                ["apt-cache", "policy", "qemu-system-x86-hwe"],
+                text=True, capture_output=True, check=False, env={**os.environ, "LC_ALL": "C"},
+            )
+            if policy.returncode == 0 and re.search(r"^\s*Candidate:\s*(?!\(none\))\S+", policy.stdout, re.MULTILINE):
+                package = "qemu-system-x86-hwe"
+                missing.append(package)
+                continue
+            missing.append(package)
+            continue
+        if not installed(package):
             missing.append(package)
     if not missing:
         return
