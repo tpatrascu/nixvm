@@ -281,6 +281,16 @@ class HostTests(unittest.TestCase):
             "--no-server", "--rfile", "/dev/null",
         ])
 
+    def test_mitmproxy_quadlet_labels_policy_for_selinux(self):
+        with tempfile.TemporaryDirectory() as directory:
+            policy_dir = Path(directory) / "shared policy"
+            config = {"image": "mitmproxy", "inspect_domains": [], "port": 18080, "web_port": 18081}
+            quadlet = ubuntu_vm.mitmproxy_quadlet(config, policy_dir, "password")
+            self.assertIn(
+                f"Volume={ubuntu_vm.systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro,z\n",
+                quadlet,
+            )
+
     def test_hosts_file_is_unchanged_when_hostname_already_has_current_ip(self):
         hosts = "192.168.124.13 ubuntu-vm developer-alias # maintained by user\n"
         updated, changed = ubuntu_vm.hosts_text_with_vm_name(

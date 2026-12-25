@@ -973,7 +973,9 @@ Label=io.ubuntu-vm.service=ubuntu-vm-shared-mitmproxy
 # Share the host network namespace so route and DNS changes from NetworkManager
 # take effect immediately when the laptop switches between wired and Wi-Fi.
 Network=host
-Volume={systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro
+# Podman ignores SELinux relabel options when SELinux is disabled. The shared
+# label permits reuse of this policy directory by containers across profiles.
+Volume={systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro,z
 Volume={safe_name}-data:/home/mitmproxy/.mitmproxy
 Environment=UBUNTUVM_MITMPROXY_POLICY=/etc/mitmproxy/ubuntu-vm/policy.json
 Entrypoint=mitmweb
