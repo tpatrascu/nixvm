@@ -365,7 +365,7 @@ variable "ssh_identity_file" {
   default     = ""
 }
 variable "ssh_expose_port" {
-  description = "Host IPv4 TCP port for external SSH access to the guest. Null disables the host listener and its managed UFW rule."
+  description = "Host IPv4 TCP port for external SSH access to the guest. Null disables the listener. UFW rules are managed only when host_firewall is ufw."
   type        = number
   default     = null
   validation {

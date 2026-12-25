@@ -78,8 +78,9 @@ To expose guest SSH on the host, set `ssh_expose_port = 2222` in the profile's
 tfvars file and run `./uvm up`. Connect with
 `ssh -p 2222 <guest-user>@<host-ip>` using a key authorized in the guest.
 The host listener accepts IPv4 connections on all interfaces and forwards them
-to guest TCP port 22. This option also manages an inbound UFW allow rule for
-the selected TCP port, independently of `host_firewall`. UFW must be installed.
+to guest TCP port 22. With `host_firewall = "ufw"`, the listener also gets an
+inbound UFW allow rule. The default `host_firewall = "disabled"` skips UFW
+and works without it installed. Configure any other host firewall separately.
 The rule permits any IPv4 source, so restrict access with your network firewall
 if needed. The listener runs as a systemd user service and requires the user's
 systemd session. Set the port to `null` and run `./uvm up` to remove the

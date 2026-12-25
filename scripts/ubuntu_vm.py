@@ -1386,15 +1386,27 @@ def reconcile_ssh_ufw(admin, name, port):
         run(admin + ["ufw", *desired])
 
 
+def ssh_exposure_uses_ufw(config_file):
+    if not config_file.exists():
+        return False
+    # Older configurations always managed a UFW rule.
+    return json.loads(config_file.read_text()).get("manage_ufw", True)
+
+
+def remove_ssh_ufw_rule(name):
+    if shutil.which("ufw") is None:
+        print(f"Warning: cannot remove the previous SSH UFW rule for {name}; ufw is not installed.", file=sys.stderr)
+        return
+    reconcile_ssh_ufw(host_admin_prefix(), name, None)
+
+
 def cleanup_ssh_exposure(name):
     unit, config_file = ssh_exposure_paths(name)
     if not unit.exists() and not config_file.exists():
         return
     run(["systemctl", "--user", "disable", "--now", unit.name])
-    admin = host_admin_prefix()
-    if shutil.which("ufw") is None:
-        raise RuntimeError("Cannot remove the managed SSH rule because ufw is not installed.")
-    reconcile_ssh_ufw(admin, name, None)
+    if ssh_exposure_uses_ufw(config_file):
+        remove_ssh_ufw_rule(name)
     unit.unlink(missing_ok=True)
     config_file.unlink(missing_ok=True)
     run(["systemctl", "--user", "daemon-reload"])
@@ -1406,12 +1418,16 @@ def configure_ssh_exposure(config):
     if port is None:
         cleanup_ssh_exposure(name)
         return
-    if shutil.which("ufw") is None:
-        raise RuntimeError("ssh_expose_port requires ufw on the host.")
+    manage_ufw = config.get("method") == "ufw"
+    if manage_ufw and shutil.which("ufw") is None:
+        raise RuntimeError("host_firewall is set to 'ufw', but ufw is not installed on the host.")
     unit, config_file = ssh_exposure_paths(name)
+    if not manage_ufw and ssh_exposure_uses_ufw(config_file):
+        remove_ssh_ufw_rule(name)
     unit.parent.mkdir(parents=True, exist_ok=True)
     config_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    config_file.write_text(json.dumps({"port": port, "connection": config["connection"]}) + "\n")
+    config_file.write_text(json.dumps({"port": port, "connection": config["connection"],
+                                      "manage_ufw": manage_ufw}) + "\n")
     config_file.chmod(0o600)
     unit.write_text(f"""[Unit]
 Description=UbuntuVM SSH forwarding for {name}
@@ -1429,8 +1445,8 @@ WantedBy=default.target
     run(["systemctl", "--user", "daemon-reload"])
     run(["systemctl", "--user", "enable", unit.name])
     run(["systemctl", "--user", "restart", unit.name])
-    admin = host_admin_prefix()
-    reconcile_ssh_ufw(admin, name, port)
+    if manage_ufw:
+        reconcile_ssh_ufw(host_admin_prefix(), name, port)
     print(f"SSH forwarding for {name} is configured on host TCP port {port}.")
 
 
