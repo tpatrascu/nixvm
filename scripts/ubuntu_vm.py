@@ -977,7 +977,7 @@ Volume={systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro
 Volume={safe_name}-data:/home/mitmproxy/.mitmproxy
 Environment=UBUNTUVM_MITMPROXY_POLICY=/etc/mitmproxy/ubuntu-vm/policy.json
 Entrypoint=mitmweb
-Exec=--mode regular@0.0.0.0:8080 --web-host 127.0.0.1 --web-port 8081 --set=web_open_browser=false --set=web_password={web_password} --set=confdir=/home/mitmproxy/.mitmproxy --set=show_ignored_hosts=true{upstream_ca_arg} --allow-hosts="{allow_hosts}" -s /etc/mitmproxy/ubuntu-vm/mitmproxy_policy.py
+Exec=--mode regular@0.0.0.0:{config['port']} --web-host 127.0.0.1 --web-port {config['web_port']} --set=web_open_browser=false --set=web_password={web_password} --set=confdir=/home/mitmproxy/.mitmproxy --set=show_ignored_hosts=true{upstream_ca_arg} --allow-hosts="{allow_hosts}" -s /etc/mitmproxy/ubuntu-vm/mitmproxy_policy.py
 
 [Service]
 Restart=always
@@ -1133,15 +1133,16 @@ def setup_host_mitmproxy(extra=()):
     run(["systemctl", "--user", "daemon-reload"])
     run(["systemctl", "--user", "enable", "--now", "ubuntu-vm-mitmproxy-update.timer"])
     run(["systemctl", "--user", "restart", f"{unit_name}.service"])
-    wait_tcp_listener(config["gateway"], 8080)
-    wait_tcp_listener("127.0.0.1", 8081)
+    wait_tcp_listener(config["gateway"], config["port"])
+    wait_tcp_listener("127.0.0.1", config["web_port"])
+    (data_dir / "web_port").write_text(f"{config['web_port']}\n", encoding="utf-8")
 
     runtime_dir = ROOT / ".runtime" / "shared"
     runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     ca_certificate = runtime_dir / "mitmproxy-ca-cert.pem"
     run(["podman", "cp", f"{container}:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem", ca_certificate])
     ca_certificate.chmod(0o644)
-    print("mitmproxy is running. Traffic viewer: http://127.0.0.1:8081")
+    print(f"mitmproxy is running. Traffic viewer: http://127.0.0.1:{config['web_port']}")
     print(f"mitmweb password is stored in {password_file}")
 
 
@@ -1242,7 +1243,8 @@ def tofu_host_firewall_config(extra):
         "nfs_host = local.host_firewall_config.nfs_host, "
         "ssh_expose_port = local.host_firewall_config.ssh_expose_port, "
         "connection = local.host_firewall_config.connection, "
-        "mitmproxy_enabled = local.host_firewall_config.mitmproxy_enabled})"
+        "mitmproxy_enabled = local.host_firewall_config.mitmproxy_enabled, "
+        "mitmproxy_port = local.host_firewall_config.mitmproxy_port})"
     )
     result = run(["tofu", f"-chdir={ROOT / 'infrastructure'}", "console", *extra],
                  capture=True, input=expression + "\n").stdout.strip()
@@ -1323,7 +1325,7 @@ def configure_host_firewall(extra=()):
         (config["network_cidr"], config["gateway"], 53, "tcp"),
     ]
     if config["mitmproxy_enabled"]:
-        rules.append((config["network_cidr"], config["gateway"], 8080, "tcp"))
+        rules.append((config["network_cidr"], config["gateway"], config["mitmproxy_port"], "tcp"))
     if config["nfs_enabled"]:
         rules.append((config["network_cidr"], config["nfs_host"], 2049, "tcp"))
 

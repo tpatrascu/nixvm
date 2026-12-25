@@ -48,7 +48,7 @@ locals {
     hostAddress         = coalesce(var.streaming.host_address, local.vm_network.gateway)
     mitmproxy = {
       enabled  = var.mitmproxy_enabled
-      proxyUrl = "http://${local.vm_network.gateway}:8080"
+      proxyUrl = "http://${local.vm_network.gateway}:${var.mitmproxy_port}"
     }
     gpu = var.gpu
     streaming = merge(var.streaming, {
@@ -134,7 +134,7 @@ locals {
         }],
         var.mitmproxy_enabled ? [{
           ip            = local.vm_network.gateway
-          tcp_ports     = [8080]
+          tcp_ports     = [var.mitmproxy_port]
           udp_ports     = []
           all_ports     = false
           managed_allow = true
@@ -157,6 +157,8 @@ locals {
   }
   mitmproxy_config = {
     enabled                = var.mitmproxy_enabled
+    port                   = var.mitmproxy_port
+    web_port               = var.mitmproxy_web_port
     name                   = var.name
     uri                    = var.libvirt_uri
     network                = local.vm_network_name
@@ -176,6 +178,7 @@ locals {
     nfs_enabled       = length(var.host_nfs_exports) > 0
     nfs_host          = local.guest_config.hostAddress
     mitmproxy_enabled = var.mitmproxy_enabled
+    mitmproxy_port    = var.mitmproxy_port
     ssh_expose_port   = var.ssh_expose_port
     connection = {
       name    = var.name

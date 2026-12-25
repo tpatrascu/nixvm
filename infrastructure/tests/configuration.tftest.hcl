@@ -111,6 +111,23 @@ run "multiple_ssh_keys" {
   }
 }
 
+run "custom_mitmproxy_port" {
+  command = plan
+  variables {
+    mitmproxy_enabled  = true
+    mitmproxy_port     = 18080
+    mitmproxy_web_port = 18081
+  }
+  assert {
+    condition     = local.guest_config.mitmproxy.proxyUrl == "http://${local.vm_network.gateway}:18080" && local.mitmproxy_config.port == 18080 && local.host_firewall_config.mitmproxy_port == 18080
+    error_message = "The configured proxy port must reach the guest and host services."
+  }
+  assert {
+    condition     = local.mitmproxy_config.web_port == 18081
+    error_message = "The configured web port must reach the host service."
+  }
+}
+
 run "custom_direct_http_blocked_ports" {
   command = plan
   variables {

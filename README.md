@@ -91,7 +91,9 @@ to lower ports.
 
 NFS host exports are prepared interactively before OpenTofu applies guest mounts. Use `./uvm nfs setup` and `./uvm nfs cleanup` for host export management. `./uvm destroy` retains host exports.
 
-The mitmweb interface is available on host loopback at [http://127.0.0.1:8081](http://127.0.0.1:8081). Use `./uvm mitm open` to open it and log in, or `./uvm mitm password` to print its password. The Podman service is shared among profiles.
+Set `mitmproxy_port` and `mitmproxy_web_port` in your tfvars to change the shared proxy and mitmweb listeners (defaults 8080 and 8081). The ports must differ. Run `./uvm up` to apply the listener, firewall, and guest proxy settings. Profiles sharing the service should use the same ports.
+
+The mitmweb interface is available on host loopback at [http://127.0.0.1:8081](http://127.0.0.1:8081) by default. Use `./uvm mitm open` to open it and log in on the active port, or `./uvm mitm password` to print its password. The Podman service is shared among profiles.
 
 ## Desktop, GPU, and YubiKey
 

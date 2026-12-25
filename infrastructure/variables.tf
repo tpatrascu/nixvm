@@ -160,7 +160,7 @@ variable "mac_address" {
   }
 }
 variable "host_access" {
-  description = "Guest-initiated access to host IPs, with separate TCP and UDP destination ports. Port 8080 to the managed VM gateway proxy is always allowed."
+  description = "Guest-initiated access to host IPs, with separate TCP and UDP destination ports. The managed VM gateway proxy port is always allowed when enabled."
   type = object({
     ips       = list(string)
     tcp_ports = list(number)
@@ -213,6 +213,24 @@ variable "mitmproxy_enabled" {
   description = "Whether this VM uses the shared host mitmproxy and receives its proxy configuration."
   type        = bool
   default     = false
+}
+variable "mitmproxy_port" {
+  description = "TCP port for the shared host mitmproxy listener."
+  type        = number
+  default     = 8080
+  validation {
+    condition     = var.mitmproxy_port >= 1 && var.mitmproxy_port <= 65535 && floor(var.mitmproxy_port) == var.mitmproxy_port
+    error_message = "mitmproxy_port must be an integer from 1 to 65535."
+  }
+}
+variable "mitmproxy_web_port" {
+  description = "TCP port for the mitmweb interface on host loopback."
+  type        = number
+  default     = 8081
+  validation {
+    condition     = var.mitmproxy_web_port >= 1 && var.mitmproxy_web_port <= 65535 && floor(var.mitmproxy_web_port) == var.mitmproxy_web_port && var.mitmproxy_web_port != var.mitmproxy_port
+    error_message = "mitmproxy_web_port must be an integer from 1 to 65535 and differ from mitmproxy_port."
+  }
 }
 variable "mitm_proxy_blocked_http_ports" {
   description = "Ports for direct http access to be blocked"

@@ -18,7 +18,7 @@ dotfiles_path   = "~/.dotfiles"
 # Guest-initiated host access. The dedicated VM NAT gateway is included
 # automatically; these IPs add other host addresses. Configure TCP and UDP
 # ports separately.
-# the managed mitmproxy is separately allowed on gateway TCP/8080.
+# the managed mitmproxy is separately allowed on its gateway TCP port.
 # Host firewall integration: "disabled" leaves host rules unchanged; "ufw"
 # adds persistent rules for gateway DNS, enabled mitmproxy, and host NFS exports.
 # host_firewall = "ufw"
@@ -34,6 +34,8 @@ dotfiles_path   = "~/.dotfiles"
 # mitmproxy release. Domains include their subdomains. An empty inspect list
 # passes HTTPS through without TLS decryption.
 # mitmproxy_enabled = true # default: false; false enables direct web egress
+# mitmproxy_port = 8080     # shared proxy listener
+# mitmproxy_web_port = 8081 # host loopback interface; must differ from mitmproxy_port
 # mitm_proxy_blocked_http_ports = [80, 443, 8443, 8080, 8081, 8082]
 # mitmproxy_policy = {
 #   image           = "docker.io/mitmproxy/mitmproxy:latest"

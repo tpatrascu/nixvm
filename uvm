@@ -61,8 +61,8 @@ def run(command, *, env=None, capture=False):
                           stdout=subprocess.PIPE if capture else None)
 
 
-def open_mitmproxy_web(password):
-    web_url = "http://127.0.0.1:8081/"
+def open_mitmproxy_web(password, port):
+    web_url = f"http://127.0.0.1:{port}/"
     result = {"authenticated": False, "error": None}
 
     class LoginBootstrapHandler(BaseHTTPRequestHandler):
@@ -560,7 +560,9 @@ def main(arguments):
         if action == "password":
             print(password)
         else:
-            open_mitmproxy_web(password)
+            port_file = password_file.with_name("web_port")
+            web_port = int(port_file.read_text(encoding="utf-8").strip()) if port_file.is_file() else 8081
+            open_mitmproxy_web(password, web_port)
     elif command == "reprovision":
         variables, operation = split_arguments(extra, profile)
         variables = up_ssh_variables(variables, profile)
