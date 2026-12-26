@@ -541,6 +541,7 @@ def configure_gnome_defaults(settings, username, home):
         },
         "org/gnome/shell": {
             "favorite-apps": "[" + ", ".join(repr(x) for x in favorites) + "]",
+            "disable-user-extensions": "false",
             "enabled-extensions": "['ubuntu-appindicators@ubuntu.com', '" + dash_to_panel_uuid + "', 'system-monitor-panel@naimur', 'tiling-assistant@ubuntu.com', 'claude-usage@dvdstelt.github.io']",
             "disabled-extensions": "['ubuntu-dock@ubuntu.com']",
         },
@@ -599,6 +600,7 @@ def configure_gnome_defaults(settings, username, home):
     write("/etc/dconf/db/local.d/00-ubuntu-vm", "\n".join(lines) + "\n")
     locks = [
         "/org/gnome/shell/favorite-apps",
+        "/org/gnome/shell/disable-user-extensions",
         "/org/gnome/shell/enabled-extensions",
         "/org/gnome/shell/disabled-extensions",
         *[f"/org/gnome/shell/extensions/dash-to-panel/{key}" for key in keys["org/gnome/shell/extensions/dash-to-panel"]],
