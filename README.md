@@ -126,3 +126,7 @@ Use `-n PROFILE` or `--name PROFILE` to select another Ubuntu profile. `-var-fil
 - `tests/` contains firewall, profile, and host-helper tests.
 
 `./scripts/check.sh` performs Python syntax checks and OpenTofu formatting/validation. Real image boot, GNOME login, NFS, GPU/NVENC, proxy interception, and physical token workflows require a host with KVM/libvirt and the relevant hardware or services.
+
+### Guest password
+
+Before creating a VM, the image builder creates or reuses `.secrets/<vm-name>-guest-password` with mode `0600`. The directory is Git-ignored and excluded from guest checkout copies. Cloud-init sets the guest account password from a SHA-512 hash before provisioning. SSH continues to require keys. Edit the file before creating a new VM to choose a password. Existing guests keep their current password; use `./uvm password` to change it interactively.

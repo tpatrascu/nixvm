@@ -480,6 +480,7 @@ class HostTests(unittest.TestCase):
                 "UBUNTUVM_STORAGE_POOL_TYPE": "lvm",
             }
             with patch.dict(os.environ, env, clear=False), \
+                 patch.object(ubuntu_vm, "guest_password_hash", return_value="$6$test"), \
                  patch.object(ubuntu_vm, "run") as run:
                 ubuntu_vm.build_image()
             self.assertFalse(stale.exists())
@@ -511,6 +512,7 @@ class HostTests(unittest.TestCase):
                 "UBUNTUVM_STORAGE_POOL_TYPE": "dir",
             }
             with patch.dict(os.environ, env, clear=False), \
+                 patch.object(ubuntu_vm, "guest_password_hash", return_value="$6$test"), \
                  patch.object(ubuntu_vm, "run") as run:
                 ubuntu_vm.build_image()
             self.assertEqual((build / "ubuntu-root.qcow2").read_bytes(), b"qcow2-base")

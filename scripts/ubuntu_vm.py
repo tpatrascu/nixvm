@@ -30,7 +30,7 @@ HOST_APT_PACKAGES = [
     # qemu-kvm is virtual on newer Ubuntu releases; install its concrete provider.
     "qemu-system-x86", "libvirt-daemon-system", "libvirt-clients", "qemu-utils", "ovmf",
     "virt-viewer", "git", "rsync", "python3", "openssh-client", "pcscd",
-    "opensc", "yubikey-manager", "cloud-image-utils", "podman",
+    "opensc", "yubikey-manager", "cloud-image-utils", "podman", "openssl",
 ]
 
 
@@ -224,6 +224,26 @@ def stop_vm(c, timeout=120, force=False):
     print(f"{c['name']} shut down gracefully.")
 
 
+def guest_password_hash(name):
+    """Create a persistent local password and return its SHA-512 crypt hash."""
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+        raise ValueError("Invalid VM name for password storage")
+    directory = ROOT / ".secrets"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = directory / f"{name}-guest-password"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(secrets.token_urlsafe(24) + "\n")
+    password = path.read_text(encoding="utf-8").strip()
+    if not password or "\n" in password or "\r" in password:
+        raise ValueError(f"Invalid guest password in {path}")
+    return output(["openssl", "passwd", "-6", "-stdin"], input=password + "\n")
+
+
 def build_image():
     if "UBUNTUVM_CONNECTION" in os.environ:
         preflight(connection())
@@ -308,7 +328,8 @@ def build_image():
             "primary_group": username,
             "groups": ["adm", "sudo"],
             "shell": "/bin/bash",
-            "lock_passwd": True,
+            "lock_passwd": False,
+            "passwd": guest_password_hash(settings["hostname"]),
             "sudo": ["ALL=(ALL) NOPASSWD:ALL"],
             "ssh_authorized_keys": settings["sshPublicKeys"],
         }],
@@ -326,6 +347,7 @@ def build_image():
     user_data_path = build / "user-data"
     metadata_path = build / "meta-data"
     user_data_path.write_text("#cloud-config\n" + json.dumps(user_data, indent=2) + "\n")
+    user_data_path.chmod(0o600)
     metadata_path.write_text(json.dumps(metadata) + "\n")
     # `--disk-format` is the qemu-img container format (raw here); `--filesystem`
     # selects the ISO9660 filesystem that cloud-init reads from the seed volume.
@@ -1878,7 +1900,7 @@ def copy_checkout(c, source, destination):
             staged,
             symlinks=True,
             ignore=shutil.ignore_patterns(
-                ".build", ".runtime", ".aws", ".codex", ".agents",
+                ".build", ".runtime", ".secrets", ".aws", ".codex", ".agents",
                 ".terraform", ".pytest_cache", ".mypy_cache", ".ruff_cache",
                 ".venv", "venv", "node_modules", "__pycache__",
                 "*_ed25519", "*_rsa", "*.pem", "*.key", "*.p12", "*.pfx",
@@ -1991,7 +2013,7 @@ def copy_host_cas(extra=()):
 def preflight(c):
     install_missing_host_packages()
     failures = []
-    for name in ["tofu", "virsh", "git", "ssh", "rsync", "qemu-img", "cloud-localds"]:
+    for name in ["tofu", "virsh", "git", "ssh", "rsync", "qemu-img", "cloud-localds", "openssl"]:
         if not shutil.which(name):
             failures.append(f"Missing host command: {name}")
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -2013,7 +2035,7 @@ def install_missing_host_packages():
     distro_ids = {values.get("ID", "").lower(), *values.get("ID_LIKE", "").lower().split()}
     if not distro_ids & {"debian", "ubuntu"} or not shutil.which("apt-get"):
         missing_commands = [
-            name for name in ("virsh", "git", "ssh", "rsync", "qemu-img", "cloud-localds")
+            name for name in ("virsh", "git", "ssh", "rsync", "qemu-img", "cloud-localds", "openssl")
             if not shutil.which(name)
         ]
         if not missing_commands:
