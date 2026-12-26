@@ -12,6 +12,17 @@ spec.loader.exec_module(ubuntu_guest)
 
 
 class GnomeExtensionTests(unittest.TestCase):
+    def test_housekeeping_oom_notifications_are_disabled(self):
+        with patch.object(ubuntu_guest, "install_gnome_extension"), \
+             patch.object(ubuntu_guest, "write") as write, \
+             patch.object(ubuntu_guest, "run"), patch.object(Path, "unlink"):
+            ubuntu_guest.configure_gnome_defaults({}, "dev", Path("/home/dev"))
+
+        write.assert_any_call(
+            "/etc/systemd/user/org.gnome.SettingsDaemon.Housekeeping.service.d/disable.conf",
+            "[Unit]\nConditionPathExists=!/dev/null\n",
+        )
+
     def test_claude_monitor_is_installed_and_enabled_by_default(self):
         uuid = "claude-usage@dvdstelt.github.io"
         with patch.object(ubuntu_guest, "install_gnome_extension") as install, \
