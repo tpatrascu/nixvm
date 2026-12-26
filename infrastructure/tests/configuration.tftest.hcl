@@ -210,3 +210,24 @@ run "reuse_existing_lvm_pools" {
     error_message = "Existing pools must be referenced without creating managed pools."
   }
 }
+
+run "fixed_filter_address" {
+  command = plan
+  variables {
+    name            = "uvmi"
+    vm_network_cidr = "192.168.201.0/30"
+  }
+  assert {
+    condition = (
+      libvirt_network.vm_nat.ips[0].dhcp.hosts[0].mac == output.connection.mac &&
+      libvirt_network.vm_nat.ips[0].dhcp.hosts[0].ip == "192.168.201.2" &&
+      libvirt_network.vm_nat.ips[0].dhcp.ranges[0].start == "192.168.201.2" &&
+      libvirt_network.vm_nat.ips[0].dhcp.ranges[0].end == "192.168.201.2" &&
+      { for p in libvirt_domain.vm.devices.interfaces[0].filter_ref.parameters : p.name => p.value } == {
+        CTRL_IP_LEARNING = "none"
+        IP               = "192.168.201.2"
+      }
+    )
+    error_message = "The DHCP pool, reservation and anti-spoofing filter must agree on one guest address."
+  }
+}

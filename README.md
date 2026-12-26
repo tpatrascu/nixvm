@@ -70,6 +70,10 @@ The selected dotfiles directory and repository must be Git working trees. If `~/
 
 ## Networking and host services
 
+Each profile reserves the second usable IPv4 address in its NAT subnet for its primary MAC. The one-address DHCP pool serves the same IP even if dnsmasq cannot read the reservation file. The filter binds that address explicitly, so anti-spoofing works without packet-based IP learning. The subnet is derived automatically unless you set `vm_network_cidr`.
+
+For an existing VM, review `./uvm -n NAME plan` first. If it replaces the NAT network, shut down that profile before running `up` so the NIC attaches to the new bridge. The guest address may change.
+
 OpenTofu applies a libvirt network filter to each Ubuntu VM. It blocks guest egress to private, special-use, and host addresses except for the configured allow rules and managed gateway services. DNS to the VM's gateway is allowed. A host systemd timer refreshes live host addresses and IPv6 prefixes while the VM runs. The guest also enables UFW with inbound traffic denied by default, allowing SSH from the VM gateway and configured streaming access from that host.
 
 `host_access`, `internal_network_deny`, and `internal_network_allow` control guest-initiated access. `mitmproxy_enabled` configures the shared host proxy and guest proxy environment. The proxy CA and explicitly copied host certificates are installed into Ubuntu's trust store. `host_firewall = "ufw"` adds narrow host UFW rules for DNS, mitmproxy, and configured NFS services.

@@ -1223,6 +1223,13 @@ def ufw_probe_allow_commands(admin, config, marker):
 
 def run_firewall_tests(extra):
     config = tofu_firewall_test_config(extra)
+    # Standalone tests do not receive the generated identity override from up.
+    guest = config["connection"]
+    if guest.get("name") and not guest.get("identity"):
+        key_dir = Path(os.environ.get("UBUNTUVM_SSH_KEY_DIR", Path.home() / ".ssh" / "ubuntu-vm"))
+        key = key_dir.expanduser() / f"{guest['name']}_ed25519"
+        if key.is_file():
+            guest["identity"] = str(key)
     # Direct `uvm firewall-test` runs must refresh the host filter too; the
     # live comparison below should never inspect a stale definition.
     define_network_filter_config(config["filter_name"], config["filter_access"],

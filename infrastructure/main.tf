@@ -82,6 +82,8 @@ locals {
     var.name == "uvm" ? "52:54:00:dc:11:01" :
     "52:54:00:${substr(md5(var.name), 0, 2)}:${substr(md5(var.name), 2, 2)}:${substr(md5(var.name), 4, 2)}"
   )
+  # Bind the DHCP reservation and anti-spoofing rules before the first packet.
+  vm_ipv4 = cidrhost(local.vm_network_cidr, 2)
   vm_network = {
     cidr    = local.vm_network_cidr
     gateway = cidrhost(local.vm_network_cidr, 1)
@@ -212,9 +214,11 @@ resource "libvirt_network" "vm_nat" {
       address = local.vm_network.gateway
       prefix  = local.vm_network.prefix
       dhcp = {
-        ranges = [{
-          start = cidrhost(local.vm_network_cidr, 2)
-          end   = cidrhost(local.vm_network_cidr, -2)
+        # Keep DHCP working when dnsmasq cannot read libvirt’s static hosts file.
+        ranges = [{ start = local.vm_ipv4, end = local.vm_ipv4 }]
+        hosts = [{
+          mac = local.mac_address
+          ip  = local.vm_ipv4
         }]
       }
     },
@@ -448,10 +452,16 @@ resource "libvirt_domain" "vm" {
     }]
     interfaces = [
       {
-        mac        = { address = local.mac_address }
-        model      = { type = "virtio" }
-        source     = { network = { network = local.vm_network_name } }
-        filter_ref = { filter = local.network_filter_name }
+        mac    = { address = local.mac_address }
+        model  = { type = "virtio" }
+        source = { network = { network = local.vm_network_name } }
+        filter_ref = {
+          filter = local.network_filter_name
+          parameters = [
+            { name = "CTRL_IP_LEARNING", value = "none" },
+            { name = "IP", value = local.vm_ipv4 },
+          ]
+        }
       },
     ]
     channels = [

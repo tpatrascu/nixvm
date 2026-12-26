@@ -181,9 +181,9 @@ class HostTests(unittest.TestCase):
         wrong_port, error = policy.resolve_and_pin("git.example.com", 8443)
         self.assertIsNone(wrong_port)
         self.assertIn("not allowed", error)
-        with patch("socket.getaddrinfo", return_value=[
-            (2, 1, 6, "", ("192.168.50.11", 443)),
-        ]):
+        # Test the allowlist even when the runner owns the simulated DNS answer.
+        with patch.object(policy, "host_interface_addresses", return_value=(set(), None)), \
+             patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("192.168.50.11", 443))]):
             wrong_address, error = policy.resolve_and_pin("git.example.com", 443)
         self.assertIsNone(wrong_address)
         self.assertIn("not allowed", error)

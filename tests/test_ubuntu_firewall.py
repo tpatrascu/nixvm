@@ -387,16 +387,21 @@ class UbuntuVMFirewallTest(unittest.TestCase):
         config = {
             "filter_name": "ubuntu-vm-access",
             "filter_access": {"host": {}, "internal": {}},
-            "connection": {"uri": "qemu:///system"},
+            "connection": {"uri": "qemu:///system", "name": "ubuntu-vm"},
             "network": {"uri": "qemu:///system"},
         }
-        with patch.object(ubuntu_vm, "tofu_firewall_test_config", return_value=config), \
+        with tempfile.TemporaryDirectory() as keys, \
+             patch.dict(os.environ, {"UBUNTUVM_SSH_KEY_DIR": keys}), \
+             patch.object(ubuntu_vm, "tofu_firewall_test_config", return_value=config), \
              patch.object(ubuntu_vm, "define_network_filter_config") as define_filter, \
              patch.object(ubuntu_vm, "wait_ssh"), \
              patch.object(ubuntu_vm, "tofu_host_firewall_config",
                           return_value={"method": "disabled", "name": "ubuntu-vm"}), \
              patch.object(ubuntu_vm, "run"):
+            key = Path(keys) / "ubuntu-vm_ed25519"
+            key.touch()
             ubuntu_vm.run_firewall_tests([])
+            self.assertEqual(config["connection"]["identity"], str(key))
         define_filter.assert_called_once_with(
             "ubuntu-vm-access", config["filter_access"], "qemu:///system"
         )
@@ -556,6 +561,9 @@ class UbuntuVMFirewallTest(unittest.TestCase):
         self.assertIsNotNone(primary_nic, "the VM has no primary NAT interface")
         self.assertEqual(primary_nic.find("source").get("network"), config["vm_network"]["name"])
         self.assertEqual(primary_nic.find("filterref").get("filter"), config["filter_name"])
+        params = {item.get("name"): item.get("value") for item in primary_nic.findall("filterref/parameter")}
+        self.assertEqual(params.get("IP"), str(ipaddress.ip_network(config["vm_network"]["cidr"], strict=False)[2]))
+        self.assertEqual(params.get("CTRL_IP_LEARNING"), "none")
 
     @unittest.skipUnless(os.environ.get("UBUNTUVM_FIREWALL_TEST_CONFIG"),
                          "live OpenTofu and libvirt resources are only checked by uvm up")
@@ -579,10 +587,12 @@ class UbuntuVMFirewallTest(unittest.TestCase):
         primary_ip = next(ip for ip in ip_configs if ip.get("address") == network["gateway"])
         self.assertEqual(ipaddress.ip_network(
             f"{primary_ip.get('address')}/{primary_ip.get('prefix', primary_ip.get('netmask'))}", strict=False), subnet)
-        dhcp_range = primary_ip.find("./dhcp/range")
-        self.assertIsNotNone(dhcp_range, "the VM NAT network has no DHCP range")
-        self.assertIn(ipaddress.ip_address(dhcp_range.get("start")), subnet)
-        self.assertIn(ipaddress.ip_address(dhcp_range.get("end")), subnet)
+        pools = [(pool.get("start"), pool.get("end")) for pool in primary_ip.findall("./dhcp/range")]
+        self.assertEqual(pools, [(str(subnet[2]), str(subnet[2]))])
+        reservations = [(host.get("mac", "").lower(), host.get("ip"))
+                        for host in primary_ip.findall("./dhcp/host")]
+        self.assertEqual(reservations, [(config["network"]["primary_mac"].lower(), str(subnet[2]))])
+        self.assertEqual(ubuntu_vm.guest_ip(config["connection"]), str(subnet[2]))
         test_ip = next(ip for ip in ip_configs if ip.get("address") == config["network"]["gateway"])
         self.assertEqual(ipaddress.ip_network(
             f"{test_ip.get('address')}/{test_ip.get('prefix', test_ip.get('netmask'))}", strict=False),
