@@ -514,7 +514,7 @@ def configure_gnome_defaults(settings, username, home):
     proxy = settings.get("mitmproxy", {})
     proxy_enabled = bool(proxy.get("enabled"))
     keys = {
-        "org/gnome/system/proxy": {
+        "system/proxy": {
             "mode": "'manual'" if proxy_enabled else "'none'",
             "use-same-proxy": "true",
             "ignore-hosts": "['localhost', '127.0.0.0/8', '::1']",
@@ -578,10 +578,10 @@ def configure_gnome_defaults(settings, username, home):
             raise RuntimeError("The configured desktop proxy URL is invalid")
         proxy_host = repr(proxy_endpoint.hostname)
         proxy_port = str(proxy_endpoint.port or (443 if proxy_endpoint.scheme == "https" else 80))
-        keys["org/gnome/system/proxy/http"] = {
+        keys["system/proxy/http"] = {
             "enabled": "true", "host": proxy_host, "port": proxy_port,
         }
-        keys["org/gnome/system/proxy/https"] = {
+        keys["system/proxy/https"] = {
             "host": proxy_host, "port": proxy_port,
         }
     profile = "user-db:user\nsystem-db:local\n"

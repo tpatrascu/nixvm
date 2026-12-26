@@ -25,6 +25,20 @@ class GnomeExtensionTests(unittest.TestCase):
         enabled = next(line for line in dconf.splitlines() if line.startswith("enabled-extensions="))
         self.assertIn(f"'{uuid}'", enabled)
 
+    def test_system_proxy_uses_gsettings_dconf_paths(self):
+        settings = {"mitmproxy": {"enabled": True, "proxyUrl": "http://192.168.125.1:8080"}}
+        with patch.object(ubuntu_guest, "install_gnome_extension"), \
+             patch.object(ubuntu_guest, "write") as write, \
+             patch.object(ubuntu_guest, "run"), patch.object(Path, "unlink"):
+            ubuntu_guest.configure_gnome_defaults(settings, "dev", Path("/home/dev"))
+
+        dconf = next(call.args[1] for call in write.call_args_list
+                     if call.args[0] == "/etc/dconf/db/local.d/00-ubuntu-vm")
+        self.assertIn("[system/proxy]\nmode='manual'", dconf)
+        self.assertIn("[system/proxy/http]\nenabled=true\nhost='192.168.125.1'\nport=8080", dconf)
+        self.assertIn("[system/proxy/https]\nhost='192.168.125.1'\nport=8080", dconf)
+        self.assertNotIn("[org/gnome/system/proxy", dconf)
+
 
 if __name__ == "__main__":
     unittest.main()
