@@ -256,7 +256,7 @@ def configure(settings):
         "gnupg", "libfido2-1", "nfs-common", "ca-certificates", "qemu-guest-agent", "dconf-cli", "jq", "ripgrep",
         "fonts-noto-color-emoji", "fonts-unifont",
         "fd-find", "make", "direnv", "fonts-ubuntu", "fonts-dejavu-core", "ufw", "snapd", "flatpak",
-        "build-essential", "procps", "file",
+        "build-essential", "gdb", "procps", "file",
     ]
     if settings.get("default_shell", "zsh") == "zsh":
         package_list += ["zsh"]
