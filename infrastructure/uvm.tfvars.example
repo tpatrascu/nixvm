@@ -92,6 +92,11 @@ dotfiles_path   = "~/.dotfiles"
 # directory above, under a separate <pool name>-seed pool.
 # vm_storage_pool_type   = "lvm"
 # vm_storage_volume_group = "vg_vms"
+# Reuse active libvirt pools without managing their definitions.
+# If reusing an LVM pool, supply an active directory pool for cloud-init.
+# use_existing_storage_pool = true
+# vm_storage_pool_name      = "uvm-user"
+# existing_seed_pool_name   = "default"
 
 # Defaults for Ubuntu's ovmf package. Override for another distribution.
 # uefi = {
