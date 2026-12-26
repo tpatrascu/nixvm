@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import ipaddress
 import json
@@ -366,4 +367,32 @@ class UbuntuVMPolicy:
             )
 
 
-addons = [UbuntuVMPolicy()]
+class FlowHistory:
+    def __init__(self, limit):
+        self.limit = limit
+        self.timer = None
+
+    def running(self):
+        if hasattr(ctx.master, "view"):
+            self.timer = asyncio.get_running_loop().call_later(1, self.tick)
+
+    def done(self):
+        if self.timer is not None:
+            self.timer.cancel()
+
+    def tick(self):
+        self.running()
+        self.prune(ctx.master.view)
+
+    def prune(self, view):
+        # @all follows insertion order regardless of UI filters and sorting.
+        completed = [
+            flow for flow in view.resolve("@all")
+            if not flow.live and not flow.intercepted
+        ]
+        for flow in completed[:-self.limit]:
+            # Batch removal generates a persistent mitmweb alert each time.
+            view.remove([flow])
+
+
+addons = [UbuntuVMPolicy(), FlowHistory(int(os.environ.get("UBUNTUVM_MITMPROXY_FLOW_LIMIT", "1000")))]

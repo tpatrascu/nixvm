@@ -985,6 +985,12 @@ def systemd_unit_value(value):
 
 
 def mitmproxy_quadlet(config, policy_dir, web_password):
+    for key in ("flow_limit", "memory_limit_mib"):
+        if type(config[key]) is not int or config[key] <= 0:
+            raise ValueError(f"mitmproxy_{key} must be a positive integer")
+    swap_mib = config["swap_limit_mib"]
+    if type(swap_mib) is not int or swap_mib < 0:
+        raise ValueError("mitmproxy_swap_limit_mib must be a non-negative integer")
     safe_name = "ubuntu-vm-shared-mitmproxy"
     # Quadlet parses this as a systemd unit value; preserve regex backslashes
     # through that layer so it does not reject the entire Exec= command.
@@ -1009,10 +1015,14 @@ Network=host
 Volume={systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro,z
 Volume={safe_name}-data:/home/mitmproxy/.mitmproxy
 Environment=UBUNTUVM_MITMPROXY_POLICY=/etc/mitmproxy/ubuntu-vm/policy.json
+Environment=UBUNTUVM_MITMPROXY_FLOW_LIMIT={config['flow_limit']}
 Entrypoint=mitmweb
 Exec=--mode regular@0.0.0.0:{config['port']} --web-host 127.0.0.1 --web-port {config['web_port']} --set=web_open_browser=false --set=web_password={web_password} --set=confdir=/home/mitmproxy/.mitmproxy --set=show_ignored_hosts=true{upstream_ca_arg} --allow-hosts="{allow_hosts}" -s /etc/mitmproxy/ubuntu-vm/mitmproxy_policy.py
 
 [Service]
+MemoryMax={config['memory_limit_mib']}M
+MemorySwapMax={swap_mib}M
+OOMPolicy=kill
 Restart=always
 
 [Install]

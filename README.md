@@ -99,6 +99,18 @@ Set `mitmproxy_port` and `mitmproxy_web_port` in your tfvars to change the share
 
 The mitmweb interface is available on host loopback at [http://127.0.0.1:8081](http://127.0.0.1:8081) by default. Use `./uvm mitm open` to open it and log in on the active port, or `./uvm mitm password` to print its password. The Podman service is shared among profiles.
 
+Set the shared proxy limits in your tfvars. Flow and memory limits require positive integers. The swap limit accepts whole MiB, with zero disabling swap. The defaults are shown below. Run `./uvm up` with the proxy enabled to apply changes. The last profile to configure the service sets the limits for all profiles.
+
+```hcl
+mitmproxy_flow_limit       = 1000
+mitmproxy_memory_limit_mib = 2048
+mitmproxy_swap_limit_mib   = 0
+```
+
+By default, the shared mitmweb addon checks history every second and keeps the newest 1,000 completed flows by arrival order. It discards older entries even when marked or hidden. Active and intercepted flows are exempt. Large flows can still exhaust the memory limit.
+
+On cgroup v2 hosts, the shared proxy service defaults to a 2 GiB memory limit and no swap. If it runs out of memory, systemd restarts it, interrupting active connections and clearing mitmweb’s in-memory flow history. Save any flows you need before running `./uvm up`, which also restarts the proxy when enabled.
+
 ## Desktop, GPU, and YubiKey
 
 GNOME uses the selected login shell and default applications, DuckDuckGo search, night light, dark appearance, custom keyboard options, and application favorites. All coding agents are enabled for installation by default. Configure `default_coding_agents` to choose and order panel pins; it defaults to ChatGPT and Antigravity. An agent is pinned only when it is also enabled in `apps.coding_agents`. Firefox and Chromium receive managed search/proxy settings when enabled. Optional desktop packages include Kitty, Ghostty, Zed, VS Code, and the selected coding agents. Antigravity is installed from Google's Linux x64 `.deb`, which configures its APT repository for updates through the normal system upgrade process.

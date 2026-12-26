@@ -161,6 +161,9 @@ locals {
   mitmproxy_config = {
     enabled                = var.mitmproxy_enabled
     port                   = var.mitmproxy_port
+    flow_limit             = var.mitmproxy_flow_limit
+    memory_limit_mib       = var.mitmproxy_memory_limit_mib
+    swap_limit_mib         = var.mitmproxy_swap_limit_mib
     web_port               = var.mitmproxy_web_port
     name                   = var.name
     uri                    = var.libvirt_uri

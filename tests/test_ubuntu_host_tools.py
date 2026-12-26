@@ -281,10 +281,41 @@ class HostTests(unittest.TestCase):
             "--no-server", "--rfile", "/dev/null",
         ])
 
+    def test_flow_history_keeps_active_intercepted_and_newest_completed(self):
+        spec = importlib.util.spec_from_file_location("policy", ubuntu_vm.mitmproxy_addon_policy_source())
+        addon = importlib.util.module_from_spec(spec)
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory) / "policy.json"
+            policy.write_text("{}")
+            with patch.dict(sys.modules, {"mitmproxy": unittest.mock.Mock()}), \
+                 patch.dict(os.environ, {"UBUNTUVM_MITMPROXY_POLICY": str(policy), "UBUNTUVM_MITMPROXY_FLOW_LIMIT": "2"}):
+                spec.loader.exec_module(addon)
+        flows = [types.SimpleNamespace(live=False, intercepted=False) for _ in range(5)]
+        flows[0].live = True
+        flows[2].intercepted = True
+        view = unittest.mock.Mock()
+        view.resolve.return_value = flows
+        addon.addons[1].prune(view)
+        view.resolve.assert_called_once_with("@all")
+        view.remove.assert_called_once()
+        self.assertIs(view.remove.call_args.args[0][0], flows[1])
+
+    def test_mitmproxy_service_limits_memory_and_swap(self):
+        config = {"image": "mitmproxy", "inspect_domains": [], "port": 8080, "web_port": 8081,
+                  "flow_limit": 250, "memory_limit_mib": 1536, "swap_limit_mib": 512}
+        quadlet = ubuntu_vm.mitmproxy_quadlet(config, "/policy", "password")
+        self.assertIn("Environment=UBUNTUVM_MITMPROXY_FLOW_LIMIT=250\n", quadlet)
+        service = quadlet.split("[Service]\n")[1].split("[Install]")[0].splitlines()
+        for setting in ("MemoryMax=1536M", "MemorySwapMax=512M", "OOMPolicy=kill", "Restart=always"):
+            self.assertIn(setting, service)
+        config["swap_limit_mib"] = 0
+        self.assertIn("MemorySwapMax=0M\n", ubuntu_vm.mitmproxy_quadlet(config, "/policy", "password"))
+
     def test_mitmproxy_quadlet_labels_policy_for_selinux(self):
         with tempfile.TemporaryDirectory() as directory:
             policy_dir = Path(directory) / "shared policy"
-            config = {"image": "mitmproxy", "inspect_domains": [], "port": 18080, "web_port": 18081}
+            config = {"image": "mitmproxy", "inspect_domains": [], "port": 18080, "web_port": 18081,
+                      "flow_limit": 1000, "memory_limit_mib": 2048, "swap_limit_mib": 0}
             quadlet = ubuntu_vm.mitmproxy_quadlet(config, policy_dir, "password")
             self.assertIn(
                 f"Volume={ubuntu_vm.systemd_unit_value(policy_dir)}:/etc/mitmproxy/ubuntu-vm:ro,z\n",

@@ -228,6 +228,36 @@ variable "mitmproxy_enabled" {
   type        = bool
   default     = false
 }
+variable "mitmproxy_flow_limit" {
+  description = "Completed flows retained by the shared mitmweb instance."
+  type        = number
+  default     = 1000
+  nullable    = false
+  validation {
+    condition     = var.mitmproxy_flow_limit > 0 && floor(var.mitmproxy_flow_limit) == var.mitmproxy_flow_limit
+    error_message = "mitmproxy_flow_limit must be a positive integer."
+  }
+}
+variable "mitmproxy_memory_limit_mib" {
+  description = "Memory ceiling in MiB for the shared mitmproxy service."
+  type        = number
+  default     = 2048
+  nullable    = false
+  validation {
+    condition     = var.mitmproxy_memory_limit_mib > 0 && floor(var.mitmproxy_memory_limit_mib) == var.mitmproxy_memory_limit_mib
+    error_message = "mitmproxy_memory_limit_mib must be a positive integer."
+  }
+}
+variable "mitmproxy_swap_limit_mib" {
+  description = "Swap ceiling in MiB for the shared mitmproxy service. Zero disables swap."
+  type        = number
+  default     = 0
+  nullable    = false
+  validation {
+    condition     = var.mitmproxy_swap_limit_mib >= 0 && floor(var.mitmproxy_swap_limit_mib) == var.mitmproxy_swap_limit_mib
+    error_message = "mitmproxy_swap_limit_mib must be a non-negative integer."
+  }
+}
 variable "mitmproxy_port" {
   description = "TCP port for the shared host mitmproxy listener."
   type        = number

@@ -36,6 +36,10 @@ variables {
 }
 
 run "default_vm" {
+  assert {
+    condition     = local.mitmproxy_config.swap_limit_mib == 0
+    error_message = "The shared proxy must default to no swap."
+  }
   command = plan
   assert {
     condition     = libvirt_pool.vm[0].target.path == "/var/lib/libvirt/images/uvm-user" && libvirt_pool.vm[0].target.permissions.owner == "1000" && libvirt_pool.vm[0].target.permissions.group == "64055" && libvirt_pool.vm[0].target.permissions.mode == "0770"
@@ -115,9 +119,16 @@ run "multiple_ssh_keys" {
 run "custom_mitmproxy_port" {
   command = plan
   variables {
-    mitmproxy_enabled  = true
-    mitmproxy_port     = 18080
-    mitmproxy_web_port = 18081
+    mitmproxy_enabled          = true
+    mitmproxy_port             = 18080
+    mitmproxy_web_port         = 18081
+    mitmproxy_flow_limit       = 250
+    mitmproxy_memory_limit_mib = 1536
+    mitmproxy_swap_limit_mib   = 512
+  }
+  assert {
+    condition     = local.mitmproxy_config.flow_limit == 250 && local.mitmproxy_config.memory_limit_mib == 1536 && local.mitmproxy_config.swap_limit_mib == 512
+    error_message = "All three limits must reach the shared proxy configuration."
   }
   assert {
     condition     = local.guest_config.mitmproxy.proxyUrl == "http://${local.vm_network.gateway}:18080" && local.mitmproxy_config.port == 18080 && local.host_firewall_config.mitmproxy_port == 18080
