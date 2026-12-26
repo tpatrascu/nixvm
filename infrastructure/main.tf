@@ -367,8 +367,9 @@ resource "libvirt_volume" "cloud_init" {
   pool       = local.lvm_pool ? libvirt_pool.seed[0].name : libvirt_pool.vm.name
   capacity   = 16 * 1024 * 1024
   allocation = 0
+  # Omit target.format so libvirt creates a raw file and is free to probe the
+  # uploaded ISO9660 image back as "iso" without failing provider consistency.
   target = {
-    format = { type = "raw" }
     permissions = {
       owner = tostring(var.storage_owner_uid)
       group = tostring(var.disk_permissions.gid)
