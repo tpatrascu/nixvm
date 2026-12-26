@@ -248,7 +248,7 @@ def configure(settings):
     # resolving release-specific package names such as Rust Analyzer.
     run(["apt-get", "update"])
     package_list = [
-        "ubuntu-desktop-minimal", "gnome-tweaks", "gnome-shell-extension-appindicator",
+        "ubuntu-desktop-minimal", "gnome-tweaks", "gnome-system-monitor", "gnome-shell-extension-appindicator",
         "gnome-shell-extension-ubuntu-tiling-assistant", "gnome-shell-extension-ubuntu-dock", "spice-vdagent", "pipewire-audio",
         "git", "rsync", "vim", "neovim", "curl", "patchelf", "htop", "atop",
         "btop", "sysstat", "iotop", "iptraf-ng", "net-tools", "podman", "docker.io",
