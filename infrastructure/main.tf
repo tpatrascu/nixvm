@@ -76,6 +76,7 @@ locals {
   vm_pool_name    = coalesce(var.vm_storage_pool_name, "${var.name}-user")
   vm_pool_path    = coalesce(var.vm_storage_pool_path, "/var/lib/libvirt/images/${local.vm_pool_name}")
   lvm_pool        = var.vm_storage_pool_type == "lvm"
+  seed_pool_name  = local.lvm_pool ? (var.use_existing_storage_pool ? coalesce(var.existing_seed_pool_name, "${local.vm_pool_name}-seed") : libvirt_pool.seed[0].name) : local.vm_pool_name
   vm_network_name = "ubuntu-vm-${var.name}-nat"
   mac_address = var.mac_address != null ? var.mac_address : (
     var.name == "uvm" ? "52:54:00:dc:11:01" :
@@ -292,6 +293,7 @@ resource "terraform_data" "image" {
 }
 
 resource "libvirt_pool" "vm" {
+  count  = var.use_existing_storage_pool ? 0 : 1
   name   = local.vm_pool_name
   type   = local.lvm_pool ? "logical" : "dir"
   source = local.lvm_pool ? { name = var.vm_storage_volume_group } : null
@@ -309,7 +311,7 @@ resource "libvirt_pool" "vm" {
 
 # An ISO is a file, so keep it in a directory pool when the root uses LVM.
 resource "libvirt_pool" "seed" {
-  count = local.lvm_pool ? 1 : 0
+  count = local.lvm_pool && !var.use_existing_storage_pool ? 1 : 0
   name  = "${local.vm_pool_name}-seed"
   type  = "dir"
   target = {
@@ -321,6 +323,12 @@ resource "libvirt_pool" "seed" {
     }
   }
   create = { autostart = true, start = true }
+}
+
+# Preserve the address of pools created before the optional reuse mode.
+moved {
+  from = libvirt_pool.vm
+  to   = libvirt_pool.vm[0]
 }
 
 # LVM volumes contain raw guest sectors. Convert the unresized base qcow2 image
@@ -341,7 +349,7 @@ resource "terraform_data" "raw_image" {
 
 resource "libvirt_volume" "user_root" {
   name       = local.lvm_pool ? "${var.name}-root" : "${var.name}.qcow2"
-  pool       = libvirt_pool.vm.name
+  pool       = local.vm_pool_name
   capacity   = var.disk_gib * 1024 * 1024 * 1024
   allocation = local.lvm_pool ? null : 0
   target = {
@@ -364,7 +372,7 @@ resource "libvirt_volume" "user_root" {
 
 resource "libvirt_volume" "cloud_init" {
   name       = "${var.name}-cloud-init.iso"
-  pool       = local.lvm_pool ? libvirt_pool.seed[0].name : libvirt_pool.vm.name
+  pool       = local.seed_pool_name
   capacity   = 16 * 1024 * 1024
   allocation = 0
   # Omit target.format so libvirt creates a raw file and is free to probe the
@@ -380,6 +388,10 @@ resource "libvirt_volume" "cloud_init" {
   depends_on = [terraform_data.image, libvirt_pool.vm]
   lifecycle {
     ignore_changes = [create, allocation, allocation_unit, capacity_unit, physical_unit, target, type]
+    precondition {
+      condition     = !var.use_existing_storage_pool || !local.lvm_pool || var.existing_seed_pool_name != null
+      error_message = "Set existing_seed_pool_name to an existing directory pool when reusing an LVM pool."
+    }
   }
 }
 

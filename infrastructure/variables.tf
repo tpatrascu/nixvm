@@ -70,6 +70,20 @@ variable "vm_storage_volume_group" {
     error_message = "Provide a valid existing vm_storage_volume_group when using an LVM pool."
   }
 }
+variable "use_existing_storage_pool" {
+  description = "Use existing libvirt pools by name without managing their lifecycle."
+  type        = bool
+  default     = false
+}
+variable "existing_seed_pool_name" {
+  description = "Existing directory pool for cloud-init when reusing an LVM pool."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.existing_seed_pool_name == null || can(regex("^[a-zA-Z0-9_.-]{1,64}$", var.existing_seed_pool_name))
+    error_message = "Provide a valid libvirt pool name."
+  }
+}
 variable "vm_storage_pool_name" {
   description = "Dedicated libvirt pool name for the new VM disk. Defaults to <VM name>-user."
   type        = string

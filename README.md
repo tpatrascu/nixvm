@@ -130,3 +130,9 @@ Use `-n PROFILE` or `--name PROFILE` to select another Ubuntu profile. `-var-fil
 ### Guest password
 
 Before creating a VM, the image builder creates or reuses `.secrets/<vm-name>-guest-password` with mode `0600`. The directory is Git-ignored and excluded from guest checkout copies. Cloud-init sets the guest account password from a SHA-512 hash before provisioning. SSH continues to require keys. Edit the file before creating a new VM to choose a password. Existing guests keep their current password; use `./uvm password` to change it interactively.
+
+### Reuse existing libvirt pools
+
+Set `use_existing_storage_pool = true` and `vm_storage_pool_name` to the active pool name in the profile's tfvars. For LVM, also set `vm_storage_volume_group` to the matching VG and `existing_seed_pool_name` to an active directory pool for the cloud-init ISO. For directory storage, the same pool holds both volumes. The setup creates and manages VM volumes inside the selected pools, and leaves pool definitions and activation to the administrator.
+
+If the pool is already tracked in this workspace, first inspect `tofu -chdir=infrastructure state list` in the correct workspace. Remove only the pool's state binding with `tofu -chdir=infrastructure state rm 'libvirt_pool.vm'` (or `'libvirt_pool.vm[0]'` if that is the listed address). For a tracked seed pool, similarly remove `'libvirt_pool.seed[0]'` if it is being reused. This leaves the actual pools intact. Review the plan before applying and confirm no pool or disk destruction is planned. Existing volumes with conflicting names still need separate adoption into state.

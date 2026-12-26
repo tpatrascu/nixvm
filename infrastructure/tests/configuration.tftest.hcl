@@ -9,7 +9,7 @@ run "lvm_pool" {
     vm_storage_volume_group = "vg_vms"
   }
   assert {
-    condition     = libvirt_pool.vm.type == "logical" && libvirt_pool.vm.source.name == "vg_vms" && libvirt_pool.vm.target.path == "/dev/vg_vms"
+    condition     = libvirt_pool.vm[0].type == "logical" && libvirt_pool.vm[0].source.name == "vg_vms" && libvirt_pool.vm[0].target.path == "/dev/vg_vms"
     error_message = "The logical pool must use the existing volume group."
   }
   assert {
@@ -38,7 +38,7 @@ variables {
 run "default_vm" {
   command = plan
   assert {
-    condition     = libvirt_pool.vm.target.path == "/var/lib/libvirt/images/uvm-user" && libvirt_pool.vm.target.permissions.owner == "1000" && libvirt_pool.vm.target.permissions.group == "64055" && libvirt_pool.vm.target.permissions.mode == "0770"
+    condition     = libvirt_pool.vm[0].target.path == "/var/lib/libvirt/images/uvm-user" && libvirt_pool.vm[0].target.permissions.owner == "1000" && libvirt_pool.vm[0].target.permissions.group == "64055" && libvirt_pool.vm[0].target.permissions.mode == "0770"
     error_message = "The dedicated pool must be user-owned and accessible to the host QEMU group."
   }
   assert {
@@ -194,4 +194,19 @@ run "reject_nfs_system_mount" {
   command = plan
   variables { nfs_mounts = [{ server = "host", export = "/srv/dev", mountpoint = "/home" }] }
   expect_failures = [var.nfs_mounts]
+}
+
+run "reuse_existing_lvm_pools" {
+  command = plan
+  variables {
+    use_existing_storage_pool = true
+    vm_storage_pool_type      = "lvm"
+    vm_storage_volume_group   = "vg_vms"
+    vm_storage_pool_name      = "shared-lvm"
+    existing_seed_pool_name   = "default"
+  }
+  assert {
+    condition     = length(libvirt_pool.vm) == 0 && length(libvirt_pool.seed) == 0 && libvirt_volume.user_root.pool == "shared-lvm" && libvirt_volume.cloud_init.pool == "default"
+    error_message = "Existing pools must be referenced without creating managed pools."
+  }
 }
