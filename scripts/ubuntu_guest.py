@@ -16,6 +16,7 @@ import subprocess
 import sys
 import io
 import tempfile
+import time
 from urllib.parse import urljoin, urlsplit
 import urllib.request
 import zipfile
@@ -780,8 +781,15 @@ def install_selected_apps(settings, home):
         npm_args = ["npm", "install", "--global"]
         if allowed_scripts:
             npm_args.append("--allow-scripts=" + ",".join(allowed_scripts))
-        run(["runuser", "--preserve-environment", "-u", settings["username"], "--",
-             *npm_args, *install], env=npm_env)
+        for attempt in range(1, 4):
+            try:
+                run(["runuser", "--preserve-environment", "-u", settings["username"], "--",
+                     *npm_args, *install], env=npm_env)
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 3:
+                    raise
+                time.sleep(2 * attempt)
     if agents.get("omp"):
         install_downloaded_binary("https://github.com/can1357/oh-my-pi/releases/download/v19.4.5/omp-linux-x64", home / ".local/bin/omp", "LEPGwxs2NGK9AxJ/KamuaoVdnrtnhoDwdrNN/SU7t/A=")
     if settings.get("defaultEditor") == "zed" or apps.get("editors", {}).get("zed"):
@@ -874,11 +882,18 @@ def install_chatgpt():
 
 
 def install_downloaded_binary(url, destination, expected_base64):
-    with urllib.request.urlopen(url, timeout=60) as response:
-        data = response.read()
     expected = base64.b64decode(expected_base64).hex()
-    if hashlib.sha256(data).hexdigest() != expected:
-        raise RuntimeError(f"Checksum mismatch while installing {url}")
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                data = response.read()
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise RuntimeError(f"Checksum mismatch while installing {url}")
+            break
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(2 * attempt)
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(data)
