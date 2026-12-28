@@ -423,15 +423,22 @@ def configure(settings):
         write("/etc/gdm3/custom.conf", f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={username}\n")
     for destination, source in settings.get("dotfilesLinks", {}).items():
         target = home / destination
+        missing_parents = []
+        parent = target.parent
+        while parent != home and not parent.exists():
+            missing_parents.append(parent)
+            parent = parent.parent
         target.parent.mkdir(parents=True, exist_ok=True)
+        for directory in missing_parents:
+            run(["chown", f"{username}:{username}", directory])
         link = Path(settings["dotfilesPath"]) / source
-        if target.is_symlink() and target.resolve() == link.resolve():
-            continue
-        if target.exists() or target.is_symlink():
-            if target.is_dir() and not target.is_symlink():
-                continue
-            target.unlink()
-        target.symlink_to(link)
+        if not (target.is_symlink() and target.resolve() == link.resolve()):
+            if target.exists() or target.is_symlink():
+                if target.is_dir() and not target.is_symlink():
+                    continue
+                target.unlink()
+            target.symlink_to(link)
+        run(["chown", "-h", f"{username}:{username}", target])
     install_yubikey_tools(username, home)
     install_selected_apps(settings, home)
     if settings.get("gpu", {}).get("enabled"):
