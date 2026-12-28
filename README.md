@@ -66,7 +66,7 @@ Settings are in the selected `infrastructure/<profile>.tfvars` file. The example
 
 APT package installation and guest configuration are idempotent. `./uvm update-config` reapplies the current settings to an existing Ubuntu guest; `./uvm rebuild` is an alias for that operation. `rollback` is not available. Back up the guest disk before making changes that need snapshot rollback.
 
-Guest provisioning sets `kernel.perf_event_paranoid = -1` persistently, allowing unprivileged users to use perf, including kernel profiling. This grants profiling access to all guest users. Install the appropriate Ubuntu `linux-tools` package separately if perf is not already available.
+Guest provisioning sets `kernel.perf_event_paranoid = -1` and `kernel.kptr_restrict = 0` persistently, allowing unprivileged users to use perf, including kernel profiling and reading kernel symbol addresses. This grants profiling access to all guest users. Install the appropriate Ubuntu `linux-tools` package separately if perf is not already available.
 
 The selected dotfiles directory and repository must be Git working trees. If `~/.dotfiles` does not exist, `up` creates it as an empty Git repository. Files are staged with their `.git` directory, ignored files, and uncommitted changes. Review those directories first; secrets and caches are copied too.
 
