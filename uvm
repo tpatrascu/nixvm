@@ -35,6 +35,7 @@ VM lifecycle:
   stop [options]             Gracefully stop the VM
   ssh [guest command...]     Open a guest shell or run a guest command
   spice [viewer options...]  Open the SPICE console with automatic guest resizing
+  serial [virsh options...]  Connect to the VM serial console (exit with Ctrl-])
   ip                         Print the VM's current IPv4 address
   rebuild                    Reapply the selected Ubuntu guest settings
   update-config              Apply current guest settings in the Ubuntu VM
@@ -593,6 +594,8 @@ def main(arguments):
         if operation:
             raise ValueError("uvm copy-cas accepts only -var-file and -var options")
         internal("copy-host-cas", variables)
+    elif command == "serial":
+        run(["virsh", "-c", "qemu:///system", "console", profile, *extra])
     elif command in {"ssh", "ip", "start", "s", "stop", "rebuild", "reboot",
                      "password", "forward", "usb-attach", "usb-detach", "gpu-check",
                      "token-check", "import-public-keys", "spice"}:
