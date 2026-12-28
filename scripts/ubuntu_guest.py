@@ -381,6 +381,7 @@ def configure(settings):
     if settings.get("streaming", {}).get("enabled"):
         write("/etc/modules-load.d/ubuntu-vm-uinput.conf", "uinput\n")
     run(["systemctl", "enable", "--now", "pcscd.socket", "docker.service"])
+    run(["systemctl", "enable", "serial-getty@ttyS0.service"])
     run(["systemctl", "daemon-reload"])
     run(["systemctl", "enable", "--now", "gdm.service"])
     if settings.get("streaming", {}).get("autologin"):
