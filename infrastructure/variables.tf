@@ -1,10 +1,22 @@
 variable "name" {
-  description = "VM name and hostname. The uvm wrapper sets this from -n/--name."
+  description = "VM name and short hostname. Combined with domain when set to form the guest hostname (<name>.<domain>). The uvm wrapper sets this from -n/--name."
   type        = string
   default     = "uvm"
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{0,30}$", var.name))
     error_message = "Use a lowercase VM name with letters, digits and hyphens."
+  }
+}
+variable "domain" {
+  description = "Optional DNS domain suffix appended to the VM name to form the guest hostname (<name>.<domain>)."
+  type        = string
+  default     = null
+  validation {
+    condition = var.domain == null || (
+      length(var.domain) <= 253 &&
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", var.domain))
+    )
+    error_message = "domain must be a lowercase DNS domain name (for example, gigi.lan)."
   }
 }
 variable "libvirt_uri" {

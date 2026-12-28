@@ -1,4 +1,6 @@
 # The filename stem (`uvm`) becomes the VM name, guest hostname, and state workspace.
+# When `domain` is set, the guest hostname becomes `<name>.<domain>`.
+# domain   = "example.lan"
 vcpu       = 4
 memory_mib = 8192 # MiB
 disk_gib   = 80   # GiB

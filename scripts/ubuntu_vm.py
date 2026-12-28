@@ -316,8 +316,11 @@ def build_image():
         run(["qemu-img", "resize", image, os.environ["UBUNTUVM_DISK_GIB"] + "G"])
 
     username = settings["username"]
+    hostname = settings["hostname"]
     user_data = {
-        "hostname": settings["hostname"],
+        "hostname": hostname,
+        "fqdn": hostname,
+        "prefer_fqdn_over_hostname": True,
         "manage_etc_hosts": True,
         # This image boots a single virtio NIC and uses systemd-networkd. Keep
         # the renderer explicit so later desktop package changes cannot

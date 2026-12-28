@@ -85,7 +85,7 @@ run "tfvars_named_profile" {
     name = "workvm"
   }
   assert {
-    condition     = output.connection.name == "workvm" && output.guest_configuration.hostname == "workvm"
+    condition     = output.connection.name == "workvm" && output.guest_configuration.hostname == "workvm" && output.guest_configuration.domain == null
     error_message = "The selected VM name must become the VM name and guest hostname."
   }
   assert {
@@ -241,4 +241,28 @@ run "fixed_filter_address" {
     )
     error_message = "The DHCP pool, reservation and anti-spoofing filter must agree on one guest address."
   }
+}
+
+run "domain_hostname" {
+  command = plan
+  variables {
+    name   = "uvmi"
+    domain = "gigi.lan"
+  }
+  assert {
+    condition     = output.connection.name == "uvmi" && output.guest_configuration.domain == "gigi.lan" && output.guest_configuration.hostname == "uvmi.gigi.lan"
+    error_message = "Setting domain must set guest hostname to <name>.<domain> without renaming the VM."
+  }
+  assert {
+    condition     = libvirt_domain.vm.name == "uvmi" && output.guest_configuration.repoPath == "/home/gigid/uvmi"
+    error_message = "VM domain name and guest checkout path must remain scoped to the short VM name."
+  }
+}
+
+run "reject_invalid_domain" {
+  command = plan
+  variables {
+    domain = "INVALID DOMAIN!"
+  }
+  expect_failures = [var.domain]
 }

@@ -1,5 +1,6 @@
 locals {
   root            = abspath("${path.module}/..")
+  guest_hostname  = var.domain != null ? "${var.name}.${var.domain}" : var.name
   build_dir       = "${local.root}/.build/${var.name}"
   image_cache_dir = "${local.root}/.build/shared"
   network_index   = var.name == "uvm" ? 125 : 16 + parseint(substr(md5(var.name), 0, 2), 16) % 200
@@ -29,7 +30,8 @@ locals {
     })
   }
   guest_config = merge(var.guest, {
-    hostname            = var.name
+    hostname            = local.guest_hostname
+    domain              = var.domain
     sshPublicKeys       = var.ssh_public_keys
     repoPath            = "/home/${var.guest.username}/${var.name}"
     dotfilesPath        = "/home/${var.guest.username}/.dotfiles"

@@ -201,9 +201,43 @@ def configure_flatpak_remote(settings):
     temporary.replace(repo_config)
 
 
+def configure_hostname(hostname):
+    """Set the guest hostname (including domain when configured) and persist it."""
+    if not hostname:
+        return
+    short_hostname = hostname.split(".", 1)[0]
+    current = subprocess.run(
+        ["hostnamectl", "--static"], text=True, capture_output=True, check=False
+    )
+    if current.returncode != 0 or current.stdout.strip() != hostname:
+        run(["hostnamectl", "set-hostname", hostname])
+    hosts_path = Path("/etc/hosts")
+    if hosts_path.exists():
+        lines = hosts_path.read_text().splitlines()
+        desired = f"127.0.1.1 {hostname} {short_hostname}" if "." in hostname else f"127.0.1.1 {hostname}"
+        updated = []
+        replaced = False
+        for line in lines:
+            if line.split()[:1] == ["127.0.1.1"]:
+                if not replaced:
+                    updated.append(desired)
+                    replaced = True
+            else:
+                updated.append(line)
+        if not replaced:
+            updated.append(desired)
+        new_content = "\n".join(updated) + "\n"
+        if new_content != hosts_path.read_text():
+            write(hosts_path, new_content)
+    cloud_cfg_dir = Path("/etc/cloud/cloud.cfg.d")
+    if cloud_cfg_dir.is_dir():
+        write(cloud_cfg_dir / "99-ubuntu-vm-hostname.cfg", "preserve_hostname: true\n")
+
+
 def configure(settings):
     username = settings["username"]
     home = Path(f"/home/{username}")
+    configure_hostname(settings.get("hostname"))
     write(
         "/etc/sysctl.d/99-ubuntu-vm-perf.conf",
         "kernel.perf_event_paranoid = -1\nkernel.kptr_restrict = 0\n",
