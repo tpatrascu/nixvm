@@ -162,8 +162,18 @@ def reboot_guest(c, timeout=600):
     if not disconnected:
         raise RuntimeError("Guest did not disconnect after the scheduled reboot")
     wait_ssh(c, max(1, int(deadline - time.monotonic())))
-    remote(c, "systemctl is-active graphical.target && "
-           "systemctl is-active display-manager.service")
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            remote(c, "systemctl is-active graphical.target && "
+                   "systemctl is-active display-manager.service")
+            return
+        except (RuntimeError, subprocess.CalledProcessError) as exc:
+            last_error = exc
+            time.sleep(3)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Timed out waiting for graphical.target and display-manager.service")
 
 
 def domain_state(c):
