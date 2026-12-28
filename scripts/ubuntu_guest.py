@@ -203,6 +203,8 @@ def configure_flatpak_remote(settings):
 def configure(settings):
     username = settings["username"]
     home = Path(f"/home/{username}")
+    write("/etc/sysctl.d/99-ubuntu-vm-perf.conf", "kernel.perf_event_paranoid = -1\n")
+    run(["sysctl", "-p", "/etc/sysctl.d/99-ubuntu-vm-perf.conf"])
     apps = settings.get("apps", {})
     editors = apps.get("editors", {})
     terminals = apps.get("terminals", {})
