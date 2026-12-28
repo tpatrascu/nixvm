@@ -447,12 +447,14 @@ variable "dotfiles_links" {
   description = "Home-relative destination -> dotfiles-relative source."
   type        = map(string)
   default = {
-    ".zshrc"                    = ".zshrc"
-    ".p10k.zsh"                 = ".p10k.zsh"
-    ".config/kitty/kitty.conf"  = ".config/kitty/kitty.conf"
-    ".config/zed/settings.json" = ".config/zed/settings.json"
-    ".config/zed/tasks.json"    = ".config/zed/tasks.json"
-    ".config/zed/debug.json"    = ".config/zed/debug.json"
+    ".zshrc"                        = ".zshrc"
+    ".p10k.zsh"                     = ".p10k.zsh"
+    ".config/kitty/kitty.conf"      = ".config/kitty/kitty.conf"
+    ".config/zed/settings.json"     = ".config/zed/settings.json"
+    ".config/zed/tasks.json"        = ".config/zed/tasks.json"
+    ".config/zed/debug.json"        = ".config/zed/debug.json"
+    ".claude/settings.json"         = ".claude/settings.json"
+    ".claude/statusline-command.sh" = ".claude/statusline-command.sh"
   }
   validation {
     condition = alltrue(flatten([for dest, src in var.dotfiles_links : [
