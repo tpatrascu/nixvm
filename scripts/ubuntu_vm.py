@@ -1676,15 +1676,40 @@ def host_nfs_exports_file(name):
     return Path("/etc/exports.d") / f"ubuntu-vm-{name}.exports"
 
 
+DEFAULT_HOST_NFS_EXPORT_OPTIONS = ["rw", "sync", "root_squash", "no_subtree_check"]
+
+
+def host_nfs_export_options(export):
+    options = export.get("export_options")
+    if options is None:
+        options = DEFAULT_HOST_NFS_EXPORT_OPTIONS
+    if not options or not isinstance(options, list) or not all(isinstance(opt, str) and opt for opt in options):
+        raise ValueError(f"Invalid host NFS export_options for {export.get('host_path')}: {options!r}")
+    for opt in options:
+        if any(ch in opt for ch in " \t\n\r(),"):
+            raise ValueError(f"Invalid host NFS export option: {opt!r}")
+    return ",".join(options)
+
+
 def host_nfs_exports_text(config, cidrs=None):
     if cidrs is None:
         cidrs = configured_nfs_network_cidrs(config)
-    exports = config["exports"]
-    sources = sorted({validate_host_nfs_path(export["host_path"]) for export in exports})
-    clients = " ".join(f"{cidr}(rw,sync,root_squash,no_subtree_check)" for cidr in cidrs)
-    return "# Managed by ubuntu-vm; edit host_nfs_exports in OpenTofu instead.\n" + "".join(
-        f"{source} {clients}\n" for source in sources
-    )
+    exports_by_source = {}
+    for export in config["exports"]:
+        source = validate_host_nfs_path(export["host_path"])
+        options = host_nfs_export_options(export)
+        existing = exports_by_source.get(source)
+        if existing is not None and existing != options:
+            raise ValueError(
+                f"Conflicting export_options for host NFS path {source}: {existing!r} vs {options!r}"
+            )
+        exports_by_source[source] = options
+    lines = []
+    for source in sorted(exports_by_source):
+        options = exports_by_source[source]
+        clients = " ".join(f"{cidr}({options})" for cidr in cidrs)
+        lines.append(f"{source} {clients}\n")
+    return "# Managed by ubuntu-vm; edit host_nfs_exports in OpenTofu instead.\n" + "".join(lines)
 
 
 def check_host_nfs(config=None):

@@ -70,18 +70,23 @@ dotfiles_path   = "~/.dotfiles"
 # ]
 
 # Manually configured NFS exports on other servers mounted in the guest.
+# Note: server-side sync/async must be configured on the remote NFS server's
+# /etc/exports; `options` here controls guest client mount options in /etc/fstab.
 # nfs_mounts = [{
-#   server = "192.0.2.10"
-#   export = "/exports/shared"
+#   server     = "192.0.2.10"
+#   export     = "/exports/shared"
 #   mountpoint = "/mnt/host-dev"
+#   options    = ["rw", "hard", "timeo=50", "retrans=2"] # add "sync" or "async" if desired
 # }]
 # Host paths mounted by the guest over NFS. The setup command creates the host
 # export entries and installs the NFS server package if needed. `./uvm up`
 # runs this setup after confirmation.
 # Make sure you allow port 2049 in "host_access".
 # host_nfs_exports = [{
-#   host_path = "/srv/dev"
-#   guest_path = "/mnt/host-dev"
+#   host_path      = "/srv/dev"
+#   guest_path     = "/mnt/host-dev"
+#   options        = ["rw", "hard", "timeo=50", "retrans=2"] # guest client /etc/fstab options
+#   export_options = ["rw", "sync", "root_squash", "no_subtree_check"] # host /etc/exports.d options (e.g. "async", "all_squash", "anonuid=...", "anongid=...")
 # }]
 
 

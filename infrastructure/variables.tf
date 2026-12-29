@@ -602,18 +602,21 @@ variable "nfs_mounts" {
 variable "host_nfs_exports" {
   description = "Host directories to export over NFS and mount in the guest."
   type = list(object({
-    host_path  = string
-    guest_path = string
-    options    = optional(list(string), ["rw", "hard", "timeo=50", "retrans=2"])
+    host_path      = string
+    guest_path     = string
+    options        = optional(list(string), ["rw", "hard", "timeo=50", "retrans=2"])
+    export_options = optional(list(string), ["rw", "sync", "root_squash", "no_subtree_check"])
   }))
   default = []
   validation {
     condition = alltrue([for export in var.host_nfs_exports :
       startswith(export.host_path, "/") && !contains(split("/", export.host_path), "..") &&
       startswith(export.guest_path, "/") && export.guest_path != "/" &&
-      !contains(split("/", export.guest_path), "..")
+      !contains(split("/", export.guest_path), "..") &&
+      length(export.export_options) > 0 &&
+      alltrue([for opt in export.export_options : opt != "" && can(regex("^[^\\s(),]+$", opt))])
     ]) && length(distinct([for export in var.host_nfs_exports : export.guest_path])) == length(var.host_nfs_exports)
-    error_message = "Host NFS export sources and guest destinations must be absolute; guest destinations must be distinct and cannot be /."
+    error_message = "Host NFS export sources and guest destinations must be absolute; guest destinations must be distinct and cannot be /; export_options must be non-empty NFS option tokens."
   }
   validation {
     condition = length(setintersection(
