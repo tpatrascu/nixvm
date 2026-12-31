@@ -23,6 +23,22 @@ class GnomeExtensionTests(unittest.TestCase):
             "[Unit]\nConditionPathExists=!/dev/null\n",
         )
 
+    def test_localsearch_services_are_disabled(self):
+        with patch.object(ubuntu_guest, "install_gnome_extension"), \
+             patch.object(ubuntu_guest, "write") as write, \
+             patch.object(ubuntu_guest, "run"), patch.object(Path, "unlink"):
+            ubuntu_guest.configure_gnome_defaults({}, "dev", Path("/home/dev"))
+
+        for unit in (
+            "localsearch-3.service",
+            "localsearch-control-3.service",
+            "localsearch-writeback-3.service",
+        ):
+            write.assert_any_call(
+                f"/etc/systemd/user/{unit}.d/disable.conf",
+                "[Unit]\nConditionPathExists=!/dev/null\n",
+            )
+
     def test_claude_monitor_is_installed_and_enabled_by_default(self):
         uuid = "claude-usage@dvdstelt.github.io"
         with patch.object(ubuntu_guest, "install_gnome_extension") as install, \

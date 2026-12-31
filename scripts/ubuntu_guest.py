@@ -552,6 +552,14 @@ def configure_gnome_defaults(settings, username, home):
     # GNOME provides no separate switch for its systemd OOM notifier.
     write("/etc/systemd/user/org.gnome.SettingsDaemon.Housekeeping.service.d/disable.conf",
           "[Unit]\nConditionPathExists=!/dev/null\n")
+    # Disable GNOME LocalSearch (formerly Tracker) background file indexing.
+    for unit in (
+        "localsearch-3.service",
+        "localsearch-control-3.service",
+        "localsearch-writeback-3.service",
+    ):
+        write(f"/etc/systemd/user/{unit}.d/disable.conf",
+              "[Unit]\nConditionPathExists=!/dev/null\n")
     dash_to_panel_uuid = "dash-to-panel@jderose9.github.com"
     for extension_uuid in GNOME_EXTENSION_RELEASES:
         install_gnome_extension(username, home, extension_uuid)
