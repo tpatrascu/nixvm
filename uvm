@@ -18,6 +18,7 @@ import webbrowser
 ROOT = Path(__file__).resolve().parent
 INFRA = ROOT / "infrastructure"
 INTERNAL = ROOT / "scripts" / "ubuntu_vm.py"
+DEFAULT_PROFILE_FILE = ROOT / ".runtime" / ".default-profile"
 
 
 def usage():
@@ -43,6 +44,7 @@ VM lifecycle:
   copy-cas                   Copy host custom CA certificates into the guest trust store
   reboot | password          Reboot the guest or change its password
   reprovision [tofu options] Retry OpenTofu bootstrap
+  default [NAME]             Show or set the default VM profile
 
 Host setup:
   nfs setup [var options]    Confirm and configure host NFS exports
@@ -53,8 +55,9 @@ Host setup:
   image remove              Remove this VM's image and workstation build cache
   firewall-test [var options] Check the managed firewall network and policy
 
-VM name defaults to uvm. The matching infrastructure/<name>.tfvars file is
-used when it exists. Pass -var-file=PATH or set UBUNTUVM_VAR_FILE to choose another.""")
+VM name defaults to the saved default profile (see 'uvm default'), or uvm. The matching
+infrastructure/<name>.tfvars file is used when it exists. Pass -var-file=PATH or set
+UBUNTUVM_VAR_FILE to choose another.""")
 
 
 def run(command, *, env=None, capture=False):
@@ -120,8 +123,24 @@ def valid_vm_name(name):
     return name
 
 
-def extract_name(arguments):
-    name = "uvm"
+def read_default_profile():
+    if DEFAULT_PROFILE_FILE.is_file():
+        value = DEFAULT_PROFILE_FILE.read_text(encoding="utf-8").strip()
+        if value:
+            return valid_vm_name(value)
+    return "uvm"
+
+
+def write_default_profile(name):
+    name = valid_vm_name(name)
+    DEFAULT_PROFILE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    DEFAULT_PROFILE_FILE.write_text(f"{name}\n", encoding="utf-8")
+    return name
+
+
+def _extract_name(arguments):
+    name = None
+    explicit = False
     remaining = []
     index = 0
     while index < len(arguments):
@@ -130,14 +149,23 @@ def extract_name(arguments):
             if index + 1 >= len(arguments):
                 raise ValueError(f"{arg} requires a VM name")
             name = arguments[index + 1]
+            explicit = True
             index += 2
         elif arg.startswith("--name="):
             name = arg.split("=", 1)[1]
+            explicit = True
             index += 1
         else:
             remaining.append(arg)
             index += 1
+    if name is None:
+        name = read_default_profile()
     name = valid_vm_name(name)
+    return name, remaining, explicit
+
+
+def extract_name(arguments):
+    name, remaining, _ = _extract_name(arguments)
     return name, remaining
 
 
@@ -446,7 +474,7 @@ def main(arguments):
         usage()
         return 0
 
-    name, arguments = extract_name(arguments)
+    name, arguments, explicit_name = _extract_name(arguments)
     if not arguments or arguments[0] in ("-h", "--help", "help"):
         usage()
         return 0
@@ -454,9 +482,24 @@ def main(arguments):
     commands = {"up", "apply", "u", "init", "plan", "destroy", "preflight", "firewall-test", "keygen",
                 "nfs", "mitm", "image", "reprovision", "ssh", "ip", "start", "s", "stop", "rebuild",
                 "reboot", "password", "forward", "usb-attach", "usb-detach",
-                "gpu-check", "token-check", "import-public-keys", "update-config", "update-dotfiles", "copy-cas", "spice"}
+                "gpu-check", "token-check", "import-public-keys", "update-config", "update-dotfiles", "copy-cas", "spice",
+                "default"}
     if command not in commands:
         raise ValueError(f"Unknown command: {command}. Run 'uvm help' for usage.")
+    if command == "default":
+        if len(extra) > 1:
+            raise ValueError("Use 'uvm default [NAME]'")
+        if extra and explicit_name:
+            raise ValueError("Pass the VM name either with -n/--name or as an argument to 'uvm default', not both")
+        if extra:
+            target = write_default_profile(extra[0])
+            print(f"Default VM profile set to {target}")
+        elif explicit_name:
+            target = write_default_profile(name)
+            print(f"Default VM profile set to {target}")
+        else:
+            print(name)
+        return 0
     profile = name
     os.environ["TF_WORKSPACE"] = profile
     os.environ["UBUNTUVM_PROFILE"] = profile

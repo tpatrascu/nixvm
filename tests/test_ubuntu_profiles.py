@@ -90,6 +90,28 @@ class ProfileSelectionTests(unittest.TestCase):
             ubuntu_vm_wrapper.main(["up", "-auto-approve"])
         tofu.assert_called_once_with("apply", ["-var=name=uvm", "-auto-approve"])
 
+    def test_default_profile_persists_and_is_used_when_name_omitted(self):
+        default_file = self.root / ".runtime" / ".default-profile"
+        with patch.object(ubuntu_vm_wrapper, "DEFAULT_PROFILE_FILE", default_file):
+            self.assertEqual(ubuntu_vm_wrapper.read_default_profile(), "uvm")
+            ubuntu_vm_wrapper.main(["default", "uvmi"])
+            self.assertEqual(default_file.read_text(encoding="utf-8"), "uvmi\n")
+            name, command = ubuntu_vm_wrapper.extract_name(["ssh"])
+            self.assertEqual(name, "uvmi")
+            self.assertEqual(command, ["ssh"])
+            # Explicit -n overrides the saved default
+            name, command = ubuntu_vm_wrapper.extract_name(["-n", "workvm", "ssh"])
+            self.assertEqual(name, "workvm")
+            self.assertEqual(command, ["ssh"])
+
+    def test_default_profile_accepts_name_flag_and_rejects_conflicts(self):
+        default_file = self.root / ".runtime" / ".default-profile"
+        with patch.object(ubuntu_vm_wrapper, "DEFAULT_PROFILE_FILE", default_file):
+            ubuntu_vm_wrapper.main(["-n", "uvmm", "default"])
+            self.assertEqual(ubuntu_vm_wrapper.read_default_profile(), "uvmm")
+            with self.assertRaisesRegex(ValueError, "not both"):
+                ubuntu_vm_wrapper.main(["-n", "uvmm", "default", "uvmi"])
+
 
 
 if __name__ == "__main__":

@@ -131,9 +131,10 @@ The host PC/SC forwarding and live USB attach workflows are available through `.
 - `./uvm image remove` to remove the selected profile's generated image files
 - `./uvm nfs setup|cleanup` to manage host exports
 - `./uvm mitm open|password|cleanup` to manage the shared proxy UI
+- `./uvm default [PROFILE]` to show or set the default VM profile (stored in `.runtime/.default-profile`)
 - `./uvm forward`, `usb-attach`, `usb-detach`, `token-check`, and `import-public-keys` for YubiKey operations
 
-Use `-n PROFILE` or `--name PROFILE` to select another Ubuntu profile. `-var-file=PATH` and `UBUNTUVM_VAR_FILE` select settings explicitly. The wrapper selects a matching OpenTofu workspace before normal operations. Avoid direct `tofu apply` when host setup, guest configuration, or firewall checks are required.
+Use `-n PROFILE` or `--name PROFILE` to select another Ubuntu profile. Without `-n`, `uvm` uses the profile saved by `./uvm default`, or `uvm` if none is set. `-var-file=PATH` and `UBUNTUVM_VAR_FILE` select settings explicitly. The wrapper selects a matching OpenTofu workspace before normal operations. Avoid direct `tofu apply` when host setup, guest configuration, or firewall checks are required.
 
 ## Repository and validation
 
