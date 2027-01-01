@@ -66,9 +66,24 @@ class ShpoolServiceTests(unittest.TestCase):
         source = (Path(__file__).parents[1] / "scripts/ubuntu_guest.py").read_text()
         self.assertIn('formulas = ["shpool", "tokei"]', source)
 
-    def test_dotfiles_links_include_shpool_config(self):
+    def test_guest_runs_dotfiles_setup_script(self):
+        guest_src = (Path(__file__).parents[1] / "scripts/ubuntu_guest.py").read_text()
+        self.assertIn("run_dotfiles_setup(", guest_src)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home/dev"
+            dotfiles = home / ".dotfiles"
+            dotfiles.mkdir(parents=True)
+            script = dotfiles / "setup.sh"
+            script.write_text("#!/usr/bin/env bash\n")
+            with patch.object(ubuntu_guest, "run") as run_mock:
+                ubuntu_guest.run_dotfiles_setup("dev", home, dotfiles)
+            run_mock.assert_called_once_with(
+                ["sudo", "-u", "dev", "env", f"HOME={home}", "bash", str(script)]
+            )
+
+    def test_dotfiles_links_default_empty(self):
         variables = (Path(__file__).parents[1] / "infrastructure/variables.tf").read_text()
-        self.assertIn('".config/shpool/config.toml"', variables)
+        self.assertIn('default     = {}', variables)
 
 
 if __name__ == "__main__":

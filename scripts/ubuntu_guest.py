@@ -421,6 +421,7 @@ def configure(settings):
     run(["systemctl", "enable", "--now", "gdm.service"])
     if settings.get("streaming", {}).get("autologin"):
         write("/etc/gdm3/custom.conf", f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={username}\n")
+    run_dotfiles_setup(username, home, Path(settings["dotfilesPath"]))
     for destination, source in settings.get("dotfilesLinks", {}).items():
         target = home / destination
         missing_parents = []
@@ -495,6 +496,13 @@ def install_vscode():
     write("/etc/apt/sources.list.d/vscode.sources", "Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites: stable\nComponents: main\nArchitectures: amd64,arm64\nSigned-By: /etc/apt/keyrings/microsoft.gpg\n")
     run(["apt-get", "update"])
     apt_install(["code"])
+
+
+def run_dotfiles_setup(username, home, dotfiles_path):
+    setup_script = dotfiles_path / "setup.sh"
+    if not setup_script.is_file():
+        return
+    run(["sudo", "-u", username, "env", f"HOME={home}", "bash", str(setup_script)])
 
 
 def install_yubikey_tools(username, home):
@@ -963,7 +971,7 @@ def install_selected_apps(settings, home):
                  f"Categories={'Network' if agent == 'chatgpt' else 'Development'};\n"
                  + (f"Icon={icon}\n" if icon else ""))
         write(home / ".local/share/applications" / desktop_id, entry)
-    # Kitty configuration is managed through dotfilesLinks, like Zsh and Zed.
+    # Kitty configuration is managed through dotfiles setup.sh, like Zsh and Zed.
 
 
 def install_chatgpt():

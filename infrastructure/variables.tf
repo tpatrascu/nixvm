@@ -470,19 +470,9 @@ variable "dotfiles_path" {
   default = "~/.dotfiles"
 }
 variable "dotfiles_links" {
-  description = "Home-relative destination -> dotfiles-relative source."
+  description = "Optional extra home-relative destination -> dotfiles-relative source symlinks applied after dotfiles setup.sh."
   type        = map(string)
-  default = {
-    ".zshrc"                        = ".zshrc"
-    ".p10k.zsh"                     = ".p10k.zsh"
-    ".config/kitty/kitty.conf"      = ".config/kitty/kitty.conf"
-    ".config/shpool/config.toml"    = ".config/shpool/config.toml"
-    ".config/zed/settings.json"     = ".config/zed/settings.json"
-    ".config/zed/tasks.json"        = ".config/zed/tasks.json"
-    ".config/zed/debug.json"        = ".config/zed/debug.json"
-    ".claude/settings.json"         = ".claude/settings.json"
-    ".claude/statusline-command.sh" = ".claude/statusline-command.sh"
-  }
+  default     = {}
   validation {
     condition = alltrue(flatten([for dest, src in var.dotfiles_links : [
       !startswith(dest, "/") && !contains(split("/", dest), ".."),

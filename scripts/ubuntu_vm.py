@@ -2246,6 +2246,8 @@ def update_dotfiles(extra=()):
     ssh = ssh_args(c)
     run(["rsync", "-a", "--delete", "--protect-args", "-e", shlex.join(ssh[:-1]),
          str(source) + "/", f"{ssh[-1]}:{destination}/"])
+    setup_script = shlex.quote(f"{destination}/setup.sh")
+    remote(c, f"if test -f {setup_script}; then bash {setup_script}; fi")
     print(f"Synced host dotfiles ({source}) to {destination} in the guest.")
 
 
