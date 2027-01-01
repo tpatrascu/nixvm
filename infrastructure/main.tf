@@ -441,7 +441,7 @@ resource "libvirt_domain" "vm" {
   devices = {
     disks = [{
       device = "disk"
-      driver = { name = "qemu", type = local.lvm_pool ? "raw" : "qcow2", cache = "none" }
+      driver = { name = "qemu", type = local.lvm_pool ? "raw" : "qcow2", cache = "none", discard = "unmap" }
       # Use the resolved file path in domain XML. Ubuntu's AppArmor helper
       # omits disk permissions for pool/volume references, so QEMU receives
       # EACCES even when the volume's Unix owner and group are correct.
