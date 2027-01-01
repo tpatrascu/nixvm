@@ -440,6 +440,7 @@ def configure(settings):
             target.symlink_to(link)
         run(["chown", "-h", f"{username}:{username}", target])
     install_yubikey_tools(username, home)
+    configure_shpool_service(username, settings["uid"], home)
     install_selected_apps(settings, home)
     if settings.get("gpu", {}).get("enabled"):
         apt_install(["ubuntu-drivers-common", "vulkan-tools", "mesa-utils", "pciutils", "ffmpeg"])
@@ -716,6 +717,36 @@ def install_gnome_extension(username, home, uuid):
         run(["chown", "-R", f"{username}:{username}", extension_dir])
 
 
+def configure_shpool_service(username, uid, home, prefix=Path("/home/linuxbrew/.linuxbrew")):
+    """Enable user lingering and the Homebrew shpool daemon for persistent sessions."""
+    run(["loginctl", "enable-linger", username])
+    service_src = prefix / "opt/shpool/sh.brew.shpool.service"
+    if not service_src.exists():
+        return
+    group = subprocess.run(["id", "-gn", username], check=True, text=True, capture_output=True).stdout.strip()
+    user_systemd = home / ".config/systemd/user"
+    wants_dir = user_systemd / "default.target.wants"
+    wants_dir.mkdir(parents=True, exist_ok=True)
+    run(["install", "-d", "-o", username, "-g", group, "-m", "0755",
+         home / ".config", home / ".config/systemd", user_systemd, wants_dir])
+    unit_dst = user_systemd / "sh.brew.shpool.service"
+    write(unit_dst, service_src.read_text())
+    run(["chown", f"{username}:{group}", unit_dst])
+    wants_link = wants_dir / "sh.brew.shpool.service"
+    if not (wants_link.is_symlink() and wants_link.resolve() == unit_dst.resolve()):
+        wants_link.unlink(missing_ok=True)
+        wants_link.symlink_to(unit_dst)
+    run(["chown", "-h", f"{username}:{group}", wants_link])
+    runtime = Path(f"/run/user/{uid}")
+    if (runtime / "bus").exists():
+        command = ["runuser", "-u", username, "--", "env",
+                   f"XDG_RUNTIME_DIR={runtime}",
+                   f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime / 'bus'}",
+                   "systemctl", "--user"]
+        run([*command, "daemon-reload"], check=False)
+        run([*command, "restart", "sh.brew.shpool.service"], check=False)
+
+
 def install_homebrew_toolchains(username, home, toolchains, needs_node):
     """Install current SDK/toolchain formulae in the guest user's Homebrew."""
     prefix = Path("/home/linuxbrew/.linuxbrew")
@@ -734,7 +765,7 @@ def install_homebrew_toolchains(username, home, toolchains, needs_node):
         run(["runuser", "--preserve-environment", "-u", username, "--", "bash", str(installer_path)], env=brew_env)
         installer_path.unlink(missing_ok=True)
 
-    formulas = ["tokei"]
+    formulas = ["shpool", "tokei"]
     if toolchains.get("python"):
         formulas += ["python", "pipx"]
     if needs_node:

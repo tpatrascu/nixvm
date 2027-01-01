@@ -462,6 +462,7 @@ variable "dotfiles_links" {
     ".zshrc"                        = ".zshrc"
     ".p10k.zsh"                     = ".p10k.zsh"
     ".config/kitty/kitty.conf"      = ".config/kitty/kitty.conf"
+    ".config/shpool/config.toml"    = ".config/shpool/config.toml"
     ".config/zed/settings.json"     = ".config/zed/settings.json"
     ".config/zed/tasks.json"        = ".config/zed/tasks.json"
     ".config/zed/debug.json"        = ".config/zed/debug.json"
