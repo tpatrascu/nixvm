@@ -552,6 +552,17 @@ class HostTests(unittest.TestCase):
             ])
             self.assertEqual(run.call_args_list[1].args[0][0], "cloud-localds")
 
+    def test_validate_host_nfs_path_accepts_inaccessible_active_mountpoint(self):
+        with patch.object(os, "lstat", side_effect=PermissionError("Permission denied")), \
+             patch.object(ubuntu_vm, "is_active_mountpoint", return_value=True):
+            self.assertEqual(ubuntu_vm.validate_host_nfs_path("/srv/build_cache"), "/srv/build_cache")
+
+    def test_validate_host_nfs_path_rejects_inaccessible_non_mountpoint(self):
+        with patch.object(os, "lstat", side_effect=PermissionError("Permission denied")), \
+             patch.object(ubuntu_vm, "is_active_mountpoint", return_value=False):
+            with self.assertRaises(ValueError):
+                ubuntu_vm.validate_host_nfs_path("/srv/build_cache")
+
 
 if __name__ == "__main__":
     unittest.main()

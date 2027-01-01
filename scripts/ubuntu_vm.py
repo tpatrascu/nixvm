@@ -17,6 +17,7 @@ import shlex
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1661,11 +1662,34 @@ def configured_nfs_network_cidrs(config):
     return nfs_network_cidrs(config["uri"], config["network"])
 
 
+def is_active_mountpoint(path, mountinfo=Path("/proc/self/mountinfo")):
+    target = str(path)
+    try:
+        lines = mountinfo.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 5 and fields[4] == target:
+            return True
+    return False
+
+
 def validate_host_nfs_path(value):
     if any(char.isspace() or char in "#(),\\\"" for char in value):
         raise ValueError(f"Host NFS path contains characters that cannot be represented safely: {value!r}")
     path = Path(value)
-    if not path.is_absolute() or ".." in path.parts or path.is_symlink() or not path.is_dir():
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"Host NFS source must be an existing absolute directory, not a symlink: {value}")
+    try:
+        st = os.lstat(path)
+    except PermissionError:
+        if is_active_mountpoint(path):
+            return str(path)
+        raise ValueError(f"Host NFS source must be an existing absolute directory, not a symlink: {value}") from None
+    except OSError:
+        raise ValueError(f"Host NFS source must be an existing absolute directory, not a symlink: {value}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise ValueError(f"Host NFS source must be an existing absolute directory, not a symlink: {value}")
     return str(path)
 
