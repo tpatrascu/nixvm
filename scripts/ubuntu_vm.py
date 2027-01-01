@@ -1736,6 +1736,138 @@ def host_nfs_exports_text(config, cidrs=None):
     return "# Managed by ubuntu-vm; edit host_nfs_exports in OpenTofu instead.\n" + "".join(lines)
 
 
+NFS_ORDER_OVERRIDE_FILE = Path("/etc/systemd/system/nfs-server.service.d/order-with-mounts.conf")
+NFS_ORDER_OVERRIDE_HEADER = "# Managed by ubuntu-vm; overrides nfs-server-generator ordering cycle"
+
+
+def parse_export_paths(contents):
+    paths = []
+    for raw_line in contents.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if fields and fields[0].startswith("/"):
+            paths.append(fields[0].rstrip("/") or "/")
+    return paths
+
+
+def parse_fstab_nfs_mounts(contents):
+    mounts = []
+    for raw_line in contents.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        _what, where, fstype, options = fields[:4]
+        if fstype in ("nfs", "nfs4") and where.startswith("/"):
+            opts = set(options.split(","))
+            mounts.append((where.rstrip("/") or "/", "nofail" in opts))
+    return mounts
+
+
+def systemd_mount_unit(path):
+    if path == "/":
+        return "-.mount"
+    if shutil.which("systemd-escape") is not None:
+        result = subprocess.run(
+            ["systemd-escape", "-p", "--suffix=mount", path],
+            text=True,
+            capture_output=True,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    escaped = path.strip("/").replace("-", r"\x2d").replace("/", "-")
+    return f"{escaped}.mount"
+
+
+def nfs_order_override_text(export_paths, fstab_nfs_mounts):
+    unique_exports = sorted(set(export_paths))
+    export_set = set(unique_exports)
+    conflicting = [(mp, nofail) for mp, nofail in fstab_nfs_mounts if mp in export_set]
+    if not conflicting:
+        return None
+    conflicting_paths = {mp for mp, _ in conflicting}
+    lines = [
+        f"{NFS_ORDER_OVERRIDE_HEADER} when\n",
+        "# re-exporting a remote NFS mount.\n",
+        "[Unit]\n",
+    ]
+    for path in unique_exports:
+        if path not in conflicting_paths:
+            lines.append(f"RequiresMountsFor={path}\n")
+    for mp, nofail in sorted(conflicting):
+        unit = systemd_mount_unit(mp)
+        if nofail:
+            lines.append(f"Wants={unit}\n")
+            lines.append(f"After={unit}\n")
+        else:
+            lines.append(f"RequiresMountsFor={mp}\n")
+    for mp, _nofail in sorted(fstab_nfs_mounts):
+        if mp not in export_set:
+            lines.append(f"Before={systemd_mount_unit(mp)}\n")
+    return "".join(lines)
+
+
+def collect_host_export_paths(pending_file=None, pending_contents=None):
+    paths = []
+    files = []
+    etc_exports = Path("/etc/exports")
+    if etc_exports.is_file():
+        files.append(etc_exports)
+    exports_dir = Path("/etc/exports.d")
+    if exports_dir.is_dir():
+        files.extend(sorted(exports_dir.glob("*.exports")))
+    seen_pending = False
+    for path in files:
+        if pending_file is not None and path == pending_file:
+            seen_pending = True
+            if pending_contents:
+                paths.extend(parse_export_paths(pending_contents))
+            continue
+        try:
+            paths.extend(parse_export_paths(path.read_text(encoding="utf-8")))
+        except OSError:
+            continue
+    if pending_file is not None and not seen_pending and pending_contents:
+        paths.extend(parse_export_paths(pending_contents))
+    return paths
+
+
+def desired_nfs_order_override(service, pending_file=None, pending_contents=None):
+    if service != "nfs-server.service":
+        return None
+    fstab = Path("/etc/fstab")
+    if not fstab.is_file():
+        return None
+    try:
+        fstab_mounts = parse_fstab_nfs_mounts(fstab.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    if not fstab_mounts:
+        return None
+    export_paths = collect_host_export_paths(pending_file, pending_contents)
+    return nfs_order_override_text(export_paths, fstab_mounts)
+
+
+def is_managed_nfs_order_override(override_file=NFS_ORDER_OVERRIDE_FILE):
+    try:
+        return override_file.is_file() and override_file.read_text(encoding="utf-8").startswith(NFS_ORDER_OVERRIDE_HEADER)
+    except OSError:
+        return False
+
+
+def nfs_order_override_matches(expected, override_file=NFS_ORDER_OVERRIDE_FILE):
+    if expected is None:
+        return not is_managed_nfs_order_override(override_file)
+    try:
+        return override_file.is_file() and override_file.read_text(encoding="utf-8") == expected
+    except OSError:
+        return False
+
+
 def check_host_nfs(config=None):
     if config is None:
         try:
@@ -1900,7 +2032,10 @@ def configure_host_nfs(extra):
         contents = host_nfs_exports_text(config, cidrs)
         if shutil.which("systemctl") is None:
             raise RuntimeError("Automatic host NFS setup requires systemd on the host.")
+        expected_override = desired_nfs_order_override(service, exports_file, contents)
+        override_matches = nfs_order_override_matches(expected_override)
         if (exports_file.is_file() and exports_file.read_text() == contents
+                and override_matches
                 and shutil.which("exportfs")):
             try:
                 run(["systemctl", "is-active", "--quiet", service])
@@ -1929,6 +2064,11 @@ def configure_host_nfs(extra):
         print(f"  - write {exports_file} for libvirt network {config['network']} ({', '.join(cidrs)})")
         for export in config["exports"]:
             print(f"  - export host path {export['host_path']} and mount it in the VM at {export['guest_path']}")
+        if not override_matches:
+            if expected_override is not None:
+                print(f"  - write {NFS_ORDER_OVERRIDE_FILE} to break the nfs-server-generator ordering cycle and run systemctl daemon-reload")
+            else:
+                print(f"  - remove {NFS_ORDER_OVERRIDE_FILE} and run systemctl daemon-reload")
         print(f"  - enable/start {service} and reload NFS exports")
         print("  - configure TCP port 2049 in UFW only when host_firewall = \"ufw\"")
         confirm_host_nfs_plan()
@@ -1950,16 +2090,43 @@ def configure_host_nfs(extra):
             staged.flush()
             run(admin + ["install", "-d", "-m", "0755", "/etc/exports.d"])
             run(admin + ["install", "-m", "0644", staged.name, str(exports_file)])
+        if not override_matches:
+            if expected_override is not None:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="ubuntu-vm-nfs-override-") as staged:
+                    staged.write(expected_override)
+                    staged.flush()
+                    run(admin + ["install", "-d", "-m", "0755", str(NFS_ORDER_OVERRIDE_FILE.parent)])
+                    run(admin + ["install", "-m", "0644", staged.name, str(NFS_ORDER_OVERRIDE_FILE)])
+            else:
+                run(admin + ["rm", "-f", str(NFS_ORDER_OVERRIDE_FILE)])
+            run(admin + ["systemctl", "daemon-reload"])
         run(admin + ["systemctl", "enable", "--now", service])
         run(admin + ["exportfs", "-ra"])
         print(f"Configured host NFS exports in {exports_file}.")
         return
 
+    expected_override = desired_nfs_order_override("nfs-server.service", exports_file, "")
+    override_matches = nfs_order_override_matches(expected_override)
     print(f"Detected host distribution: {values.get('PRETTY_NAME', values.get('ID', 'unknown'))}")
     print(f"No host_nfs_exports remain; the script will remove {exports_file} and reload NFS exports.")
+    if not override_matches:
+        if expected_override is not None:
+            print(f"  - update {NFS_ORDER_OVERRIDE_FILE} and run systemctl daemon-reload")
+        else:
+            print(f"  - remove {NFS_ORDER_OVERRIDE_FILE} and run systemctl daemon-reload")
     confirm_host_nfs_plan()
     admin = host_admin_prefix()
     run(admin + ["rm", "-f", str(exports_file)])
+    if not override_matches:
+        if expected_override is not None:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="ubuntu-vm-nfs-override-") as staged:
+                staged.write(expected_override)
+                staged.flush()
+                run(admin + ["install", "-d", "-m", "0755", str(NFS_ORDER_OVERRIDE_FILE.parent)])
+                run(admin + ["install", "-m", "0644", staged.name, str(NFS_ORDER_OVERRIDE_FILE)])
+        else:
+            run(admin + ["rm", "-f", str(NFS_ORDER_OVERRIDE_FILE)])
+        run(admin + ["systemctl", "daemon-reload"])
     if shutil.which("exportfs"):
         run(admin + ["exportfs", "-ra"])
     print("Removed the managed NFS export file. The NFS server package and service were left installed.")

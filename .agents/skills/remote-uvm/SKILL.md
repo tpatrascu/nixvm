@@ -30,7 +30,11 @@ The VM name defaults to `uvm`; pass `-n <vm>` when targeting another VM (e.g., `
 
 ## 2. Run `uvm` commands remotely
 
-Use `BatchMode=yes` and `ConnectTimeout=5` for non-interactive commands.
+Use `BatchMode=yes` and `ConnectTimeout=5` for non-interactive commands. For
+host-side commands that require `sudo` (e.g., `./uvm nfs setup`, host
+`systemctl`), forward the SSH agent with `-A` (and avoid `sudo -n`) so
+`pam_ssh_agent_auth.so` can authenticate via your local `SSH_AUTH_SOCK`/YubiKey
+against `/etc/security/sudo_authorized_keys/<user>`.
 
 - **Open/run a command inside the guest:**
   ```bash

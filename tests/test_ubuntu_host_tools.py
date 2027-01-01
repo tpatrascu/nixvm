@@ -563,6 +563,58 @@ class HostTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ubuntu_vm.validate_host_nfs_path("/srv/build_cache")
 
+    def test_nfs_order_override_breaks_cycle_for_reexported_nfs_mount(self):
+        fstab_mounts = [
+            ("/srv/build_cache", True),
+            ("/mnt/other-nfs", False),
+        ]
+        override = ubuntu_vm.nfs_order_override_text(
+            ["/home/gigid/dev", "/srv/build_cache", "/home/gigid/dev"],
+            fstab_mounts,
+        )
+        self.assertIsNotNone(override)
+        self.assertIn("RequiresMountsFor=/home/gigid/dev\n", override)
+        self.assertIn("Wants=srv-build_cache.mount\n", override)
+        self.assertIn("After=srv-build_cache.mount\n", override)
+        self.assertNotIn("Before=srv-build_cache.mount", override)
+        self.assertIn("Before=mnt-other\\x2dnfs.mount\n", override)
+
+    def test_nfs_order_override_none_when_no_conflict(self):
+        override = ubuntu_vm.nfs_order_override_text(
+            ["/home/gigid/dev"],
+            [("/mnt/other-nfs", True)],
+        )
+        self.assertIsNone(override)
+
+    def test_nfs_order_override_required_without_nofail(self):
+        override = ubuntu_vm.nfs_order_override_text(
+            ["/srv/build_cache"],
+            [("/srv/build_cache", False)],
+        )
+        self.assertIn("RequiresMountsFor=/srv/build_cache\n", override)
+        self.assertNotIn("Before=srv-build_cache.mount", override)
+
+    def test_parse_fstab_and_export_paths(self):
+        fstab = """
+# comment
+LABEL=root / ext4 defaults 0 1
+ipa.gigi.lan:/srv/build_cache /srv/build_cache nfs4 rw,vers=4.2,nofail 0 0
+nas:/share /mnt/share nfs rw,hard 0 0
+"""
+        exports = """
+# comment
+/home/gigid/dev 192.168.125.0/24(rw,sync)
+/srv/build_cache 192.168.125.0/24(rw,async)
+"""
+        self.assertEqual(
+            ubuntu_vm.parse_fstab_nfs_mounts(fstab),
+            [("/srv/build_cache", True), ("/mnt/share", False)],
+        )
+        self.assertEqual(
+            ubuntu_vm.parse_export_paths(exports),
+            ["/home/gigid/dev", "/srv/build_cache"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
