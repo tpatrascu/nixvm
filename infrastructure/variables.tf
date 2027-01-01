@@ -433,6 +433,20 @@ variable "ssh_public_keys" {
     error_message = "Supply one or more unique, single-line SSH public keys."
   }
 }
+variable "ssh_known_hosts" {
+  description = "OpenSSH known_hosts lines to install globally at /etc/ssh/ssh_known_hosts in the guest."
+  type        = list(string)
+  default     = []
+  validation {
+    condition = length(distinct(var.ssh_known_hosts)) == length(var.ssh_known_hosts) && alltrue([
+      for entry in var.ssh_known_hosts :
+      trimspace(entry) != "" &&
+      !startswith(trimspace(entry), "#") &&
+      !can(regex("[\\r\\n]", entry))
+    ])
+    error_message = "Supply unique, single-line OpenSSH known_hosts entries (no comments or blank lines)."
+  }
+}
 variable "ssh_identity_file" {
   description = "Optional host private-key path; only its path is stored, never the key contents."
   type        = string

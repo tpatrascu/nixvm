@@ -33,6 +33,7 @@ locals {
     hostname            = local.guest_hostname
     domain              = var.domain
     sshPublicKeys       = var.ssh_public_keys
+    sshKnownHosts       = var.ssh_known_hosts
     repoPath            = "/home/${var.guest.username}/${var.name}"
     dotfilesPath        = "/home/${var.guest.username}/.dotfiles"
     dotfilesLinks       = var.dotfiles_links

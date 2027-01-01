@@ -466,8 +466,25 @@ def configure(settings):
             run(["ufw", "allow", "from", host_ip, "to", "any"])
     run(["ufw", "--force", "enable"])
     configure_gnome_defaults(settings, username, home)
+    configure_ssh_known_hosts(settings)
     run(["systemctl", "restart", "ssh.service"])
     print("Ubuntu guest configuration applied.")
+
+
+SSH_KNOWN_HOSTS_HEADER = "# Managed by ubuntu-vm; edit ssh_known_hosts in OpenTofu instead."
+
+
+def configure_ssh_known_hosts(settings, known_hosts_path=Path("/etc/ssh/ssh_known_hosts")):
+    entries = [line.strip() for line in settings.get("sshKnownHosts") or [] if line.strip()]
+    if not entries:
+        try:
+            if known_hosts_path.is_file() and known_hosts_path.read_text(encoding="utf-8").startswith(SSH_KNOWN_HOSTS_HEADER):
+                known_hosts_path.unlink()
+        except OSError:
+            pass
+        return
+    contents = SSH_KNOWN_HOSTS_HEADER + "\n" + "\n".join(entries) + "\n"
+    write(known_hosts_path, contents, 0o644)
 
 
 def install_vscode():

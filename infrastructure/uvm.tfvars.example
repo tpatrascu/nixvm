@@ -9,6 +9,8 @@ disk_gib   = 80   # GiB
 # vcpu_pinning = [2, 4, 6, 8]
 
 ssh_public_keys = ["ssh-ed25519 REPLACE_WITH_YOUR_PUBLIC_KEY"]
+# Optional OpenSSH known_hosts lines installed globally at /etc/ssh/ssh_known_hosts.
+# ssh_known_hosts = ["git.example.lan ssh-ed25519 AAAA..."]
 # Add additional host keys as separate list entries; the guest authorizes all of them.
 # Set to the private key matching one ssh_public_keys entry to avoid agent fallback.
 # ssh_identity_file = "~/.ssh/id_ed25519"
