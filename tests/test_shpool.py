@@ -29,11 +29,38 @@ class ShpoolServiceTests(unittest.TestCase):
 
             run_mock.assert_any_call(["loginctl", "enable-linger", "dev"])
             unit_dst = home / ".config/systemd/user/sh.brew.shpool.service"
+            oom_dropin = home / ".config/systemd/user/sh.brew.shpool.service.d/oom.conf"
             wants_link = home / ".config/systemd/user/default.target.wants/sh.brew.shpool.service"
             self.assertTrue(unit_dst.exists())
             self.assertEqual(unit_dst.read_text(), "[Unit]\nDescription=shpool\n")
+            self.assertTrue(oom_dropin.exists())
+            self.assertEqual(oom_dropin.read_text(), "[Service]\nOOMPolicy=continue\n")
             self.assertTrue(wants_link.is_symlink())
             self.assertEqual(wants_link.resolve(), unit_dst.resolve())
+
+    def test_configure_cargo_config_sets_mold_and_bounded_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home/dev"
+            id_result = MagicMock(stdout="dev\n")
+            with patch.object(ubuntu_guest.subprocess, "run", return_value=id_result), \
+                 patch.object(ubuntu_guest, "run"):
+                ubuntu_guest.configure_cargo_config(
+                    "dev", home, cpu_count=7, mem_bytes=15 * 1024**3, arch="x86_64"
+                )
+            cfg = (home / ".cargo/config.toml").read_text()
+            self.assertIn("jobs = 4", cfg)
+            self.assertIn("[target.x86_64-unknown-linux-gnu]", cfg)
+            self.assertIn('rustflags = ["-C", "link-arg=-fuse-ld=mold"]', cfg)
+
+    def test_cargo_build_jobs_scales_with_cpus_and_memory(self):
+        self.assertEqual(ubuntu_guest.cargo_build_jobs(cpu_count=7, mem_bytes=15 * 1024**3), 4)
+        self.assertEqual(ubuntu_guest.cargo_build_jobs(cpu_count=16, mem_bytes=44 * 1024**3), 8)
+        self.assertEqual(ubuntu_guest.cargo_build_jobs(cpu_count=14, mem_bytes=38 * 1024**3), 7)
+        self.assertEqual(ubuntu_guest.cargo_build_jobs(cpu_count=4, mem_bytes=6 * 1024**3), 2)
+
+    def test_apt_packages_include_mold(self):
+        source = (Path(__file__).parents[1] / "scripts/ubuntu_guest.py").read_text()
+        self.assertIn('"build-essential", "mold"', source)
 
     def test_homebrew_formulas_include_shpool(self):
         source = (Path(__file__).parents[1] / "scripts/ubuntu_guest.py").read_text()

@@ -296,7 +296,7 @@ def configure(settings):
         "gnupg", "libfido2-1", "nfs-common", "ca-certificates", "qemu-guest-agent", "dconf-cli", "jq", "ripgrep",
         "fonts-noto-color-emoji", "fonts-unifont",
         "fd-find", "make", "direnv", "fonts-ubuntu", "fonts-dejavu-core", "ufw", "snapd", "flatpak",
-        "build-essential", "gdb", "procps", "file",
+        "build-essential", "mold", "gdb", "procps", "file",
     ]
     if settings.get("default_shell", "zsh") == "zsh":
         package_list += ["zsh"]
@@ -441,6 +441,8 @@ def configure(settings):
         run(["chown", "-h", f"{username}:{username}", target])
     install_yubikey_tools(username, home)
     configure_shpool_service(username, settings["uid"], home)
+    if toolchains.get("rust"):
+        configure_cargo_config(username, home)
     install_selected_apps(settings, home)
     if settings.get("gpu", {}).get("enabled"):
         apt_install(["ubuntu-drivers-common", "vulkan-tools", "mesa-utils", "pciutils", "ffmpeg"])
@@ -726,12 +728,17 @@ def configure_shpool_service(username, uid, home, prefix=Path("/home/linuxbrew/.
     group = subprocess.run(["id", "-gn", username], check=True, text=True, capture_output=True).stdout.strip()
     user_systemd = home / ".config/systemd/user"
     wants_dir = user_systemd / "default.target.wants"
+    dropin_dir = user_systemd / "sh.brew.shpool.service.d"
     wants_dir.mkdir(parents=True, exist_ok=True)
+    dropin_dir.mkdir(parents=True, exist_ok=True)
     run(["install", "-d", "-o", username, "-g", group, "-m", "0755",
-         home / ".config", home / ".config/systemd", user_systemd, wants_dir])
+         home / ".config", home / ".config/systemd", user_systemd, wants_dir, dropin_dir])
     unit_dst = user_systemd / "sh.brew.shpool.service"
     write(unit_dst, service_src.read_text())
     run(["chown", f"{username}:{group}", unit_dst])
+    oom_dropin = dropin_dir / "oom.conf"
+    write(oom_dropin, "[Service]\nOOMPolicy=continue\n")
+    run(["chown", f"{username}:{group}", oom_dropin])
     wants_link = wants_dir / "sh.brew.shpool.service"
     if not (wants_link.is_symlink() and wants_link.resolve() == unit_dst.resolve()):
         wants_link.unlink(missing_ok=True)
@@ -745,6 +752,38 @@ def configure_shpool_service(username, uid, home, prefix=Path("/home/linuxbrew/.
                    "systemctl", "--user"]
         run([*command, "daemon-reload"], check=False)
         run([*command, "restart", "sh.brew.shpool.service"], check=False)
+
+
+def cargo_build_jobs(*, cpu_count=None, mem_bytes=None):
+    """Pick a conservative Cargo parallel job cap for no-swap VMs."""
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    if mem_bytes is None:
+        mem_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    mem_gib = max(1, mem_bytes // (1024 ** 3))
+    return max(2, min((cpus + 1) // 2, mem_gib // 3))
+
+
+def configure_cargo_config(username, home, *, cpu_count=None, mem_bytes=None, arch=None):
+    """Configure Cargo to use the mold linker and bounded parallel build jobs."""
+    cargo_dir = home / ".cargo"
+    config_path = cargo_dir / "config.toml"
+    if config_path.is_symlink():
+        return
+    group = subprocess.run(["id", "-gn", username], check=True, text=True, capture_output=True).stdout.strip()
+    cargo_dir.mkdir(parents=True, exist_ok=True)
+    run(["install", "-d", "-o", username, "-g", group, "-m", "0755", cargo_dir])
+    machine = (arch or platform.machine()).lower()
+    target = "aarch64-unknown-linux-gnu" if machine in ("aarch64", "arm64") else "x86_64-unknown-linux-gnu"
+    jobs = cargo_build_jobs(cpu_count=cpu_count, mem_bytes=mem_bytes)
+    content = (
+        "[build]\n"
+        f"jobs = {jobs}\n"
+        "\n"
+        f"[target.{target}]\n"
+        'rustflags = ["-C", "link-arg=-fuse-ld=mold"]\n'
+    )
+    write(config_path, content)
+    run(["chown", f"{username}:{group}", config_path])
 
 
 def install_homebrew_toolchains(username, home, toolchains, needs_node):
