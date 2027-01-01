@@ -515,7 +515,7 @@ mode=$(cat "$HOME/.local/state/ubuntu-vm/token-mode" 2>/dev/null || echo shared)
 if [ "$mode" = usb ]; then
   export PCSCLITE_CSOCK_NAME=/run/pcscd/pcscd.comm
   home="$HOME/.local/state/ubuntu-vm/gnupg-usb"; mkdir -p "$home"; chmod 700 "$home"
-  printf '%s\n' disable-ccid pcsc-shared > "$home/scdaemon.conf"
+  printf '%s\n' disable-ccid pcsc-shared 'card-timeout 5' > "$home/scdaemon.conf"
   gpg --no-autostart --export | gpg --homedir "$home" --import >/dev/null 2>&1
   gpg --homedir "$home" --card-status >/dev/null
   exec gpg --homedir "$home" "$@"
